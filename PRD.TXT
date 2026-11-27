@@ -16,8 +16,10 @@
      journal-compliant color palettes.
    - Clinical Scientists: Often work with GraphPad Prism (.prism, .pzfx) files and
      need to convert or visualize tables quickly.
-   - Usability: Zero-install browser-based interface running entirely client-side,
-     ensuring complete data privacy (no data is uploaded to remote servers).
+   - Usability: Browser-based interface with all data processed locally. The
+     bundled Node.js helper is only a loopback static file server, used to give
+     Chromium a stable origin for persistent folder permissions; no data leaves
+     the machine.
 
 3. FUNCTIONAL REQUIREMENTS
 
@@ -47,6 +49,13 @@
           fallback using <input webkitdirectory>. Snapshot mode lists top-level
           spreadsheets only, loads the newest automatically, and must be reselected
           manually to refresh (no polling or persistence).
+        - Persistent access: Chromium remembers "Allow on every visit" for HTTP(S)
+          origins, not for file:// pages. The supported launch path is therefore
+          the bundled localhost server, which provides the stable origin
+          http://127.0.0.1:51888/. After switching from file://, the folder must be
+          re-added once; on the next launch the user clicks the folder and chooses
+          "Allow on every visit" to stop repeat prompts. Opening index.html
+          directly remains a fallback, but it will re-prompt every session.
 
    3.2. VARIABLE MAPPING (AESTHETIC MAPPINGS / AES)
         After data selection, users must be able to map active dataset columns to:
@@ -134,12 +143,26 @@
           exported as `data/tables/table1.csv` and a manifest `document.json`.
 
 4. SYSTEM ARCHITECTURE & DATA FLOW
-   - Client-Side Only: Runs fully in the user's browser via index.html. No backend server.
+   - Client-side application: All spreadsheet parsing, chart rendering, and export
+     run in the user's browser. No data is uploaded to a remote server.
+   - Local static server: A small bundled Node.js server (server.js) serves the app
+     at the fixed loopback origin http://127.0.0.1:51888/. The fixed origin is
+     required because Chromium's persistent File System Access grant is scoped to
+     an origin; changing the port would lose the saved folder permission and the
+     IndexedDB handle. The server serves only a whitelist of app assets, binds to
+     127.0.0.1, and exits automatically after the last Plotmaster window closes
+     (5-minute idle grace, 10-minute startup grace).
+   - Launcher: Plotmaster.vbs locates Node.js, starts server.js hidden when the
+     health endpoint is not already responding, waits for
+     /__plotmaster_health, then opens Chrome/Edge with --app. Plotmaster.lnk
+     targets wscript.exe + Plotmaster.vbs, so no console window appears.
    - Excel Parsing: JS SheetJS (XLSX.js) library handles raw parsing.
    - Local Folder Detection: File System Access API (showDirectoryPicker) with
      IndexedDB-persisted directory handles; polling refreshes the detected file list.
-     Where Chromium blocks the top-level Downloads/Documents/Desktop folder, a
-     one-time snapshot fallback uses <input webkitdirectory> with manual refresh.
+     The page keeps an EventSource connection to /__plotmaster_events so the local
+     server can tell whether a Plotmaster window is still open. Where Chromium
+     blocks the top-level Downloads/Documents/Desktop folder, a one-time snapshot
+     fallback uses <input webkitdirectory> with manual refresh.
    - Zip Extraction/Compression: JSZip library handles reading/writing `.prism` files.
    - Charting: Apache ECharts library powers the visualizations.
 

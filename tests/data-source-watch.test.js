@@ -87,6 +87,44 @@ assert.deepEqual(
 );
 evaluate(`appState.watchMode = 'none'; appState.watchFolderHandle = null; appState.watchFiles = []; appState.watchFileHandles = new Map();`);
 
+// The local server heartbeat only runs on loopback HTTP(S) origins.
+evaluate(`
+  globalThis.heartbeatUrls = [];
+  window.location = { protocol: 'file:', hostname: '' };
+  window.EventSource = function(url) { heartbeatUrls.push(url); this.close = function() {}; };
+  setupLocalServerHeartbeat();
+`);
+assert.deepEqual(JSON.parse(evaluate('JSON.stringify(heartbeatUrls)')), []);
+assert.equal(evaluate('isLocalServerOrigin()'), false);
+
+evaluate(`
+  window.location = { protocol: 'http:', hostname: '127.0.0.1' };
+  setupLocalServerHeartbeat();
+`);
+assert.deepEqual(
+  JSON.parse(evaluate('JSON.stringify(heartbeatUrls)')),
+  ['/__plotmaster_events']
+);
+assert.equal(evaluate('isLocalServerOrigin()'), true);
+
+// A second call must not open a duplicate EventSource connection.
+evaluate('setupLocalServerHeartbeat()');
+assert.equal(evaluate('heartbeatUrls.length'), 1);
+
+evaluate(`window.location = { protocol: 'http:', hostname: 'localhost' };`);
+assert.equal(evaluate('isLocalServerOrigin()'), true);
+evaluate(`window.location = { protocol: 'https:', hostname: 'example.com' };`);
+assert.equal(evaluate('isLocalServerOrigin()'), false);
+
+// Permission guidance must mention persistent access and warn about file://.
+evaluate(`window.location = { protocol: 'file:', hostname: '' };`);
+assert.match(evaluate('getWatchPermissionHint()'), /shortcut/);
+assert.match(evaluate('getWatchPermissionHint()'), /file:\/\//);
+assert.match(evaluate('getFileOriginNotice()'), /file:\/\//);
+evaluate(`window.location = { protocol: 'http:', hostname: '127.0.0.1' };`);
+assert.match(evaluate('getWatchPermissionHint()'), /Allow on every visit/);
+assert.match(evaluate('getWatchPermissionDeniedHint()'), /Allow on every visit/);
+
 (async () => {
   // Simulate scanning a directory handle: spreadsheets only, newest first.
   evaluate(`

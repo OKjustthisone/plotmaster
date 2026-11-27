@@ -318,6 +318,10 @@ function init() {
   setupAnnotationToolbar();
   loadStyleTemplatesDropdown();
   updateStyleSettingsVisibility();
+  setupLocalServerHeartbeat();
+  if (isFileOrigin() && !appState.watchNotice) {
+    appState.watchNotice = getFileOriginNotice();
+  }
   restoreWatchFolder().catch(err => console.warn('Failed to restore detection folder:', err));
 }
 
@@ -1733,7 +1737,49 @@ const WATCH_DB_NAME = 'plotmaster-file-access';
 const WATCH_DB_STORE = 'handles';
 const WATCH_DB_FOLDER_KEY = 'watchFolder';
 const WATCH_POLL_INTERVAL_MS = 5000;
+const LOCAL_SERVER_EVENTS_PATH = '/__plotmaster_events';
 let watchDbPromise = null;
+let localServerEvents = null;
+
+function isLocalServerOrigin() {
+  const location = window.location || {};
+  const hostname = location.hostname || '';
+  return (location.protocol === 'http:' || location.protocol === 'https:') &&
+    (hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]');
+}
+
+function isFileOrigin() {
+  return !!window.location && window.location.protocol === 'file:';
+}
+
+// Keep the bundled local server alive while this window is open. The server
+// exits by itself after the last Plotmaster window disconnects.
+function setupLocalServerHeartbeat() {
+  if (localServerEvents || !isLocalServerOrigin()) return;
+  if (typeof window.EventSource !== 'function') return;
+  try {
+    localServerEvents = new window.EventSource(LOCAL_SERVER_EVENTS_PATH);
+    // EventSource reconnects automatically; no manual retry is needed.
+    localServerEvents.onerror = () => {};
+  } catch (err) {
+    console.warn('Local server heartbeat is unavailable:', err);
+  }
+}
+
+function getWatchPermissionHint() {
+  if (isFileOrigin()) {
+    return 'file:// cannot remember folder access. Launch Plotmaster from its shortcut (local server), then choose “Allow on every visit” (每次访问时允许).';
+  }
+  return 'Click the folder and choose “Allow on every visit” (每次访问时允许) so Plotmaster can reopen it without asking.';
+}
+
+function getWatchPermissionDeniedHint() {
+  return 'Folder access was denied. Click the folder to retry and choose “Allow on every visit” (每次访问时允许).';
+}
+
+function getFileOriginNotice() {
+  return 'Opening index.html directly (file://) always asks for folder access. Launch Plotmaster from its shortcut to keep access.';
+}
 
 function getFileExtension(name) {
   const value = String(name || '');
@@ -1955,9 +2001,9 @@ function renderWatchFolderUI() {
         hintEl.textContent = `${count} spreadsheet${count === 1 ? '' : 's'} in snapshot · newest first · click Rescan to reselect`;
       }
     } else if (appState.watchPermission === 'prompt' || appState.watchPermission === 'unknown') {
-      hintEl.textContent = 'Click the folder to grant read access.';
+      hintEl.textContent = getWatchPermissionHint();
     } else if (appState.watchPermission === 'denied') {
-      hintEl.textContent = 'Folder access was denied. Click the folder to retry.';
+      hintEl.textContent = getWatchPermissionDeniedHint();
     } else if (appState.watchLastError) {
       hintEl.textContent = appState.watchLastError;
     } else if (appState.watchFiles.length === 0) {
