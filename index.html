@@ -148,6 +148,20 @@
             <i data-lucide="git-branch"></i>
             <span>3. Column Mapping</span>
           </div>
+          <!-- Column Mapping Templates (映射模板) -->
+          <div class="form-group" id="mapping-template-group" style="margin-bottom: 8px;">
+            <label style="font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--text-secondary);">Column Mapping Templates (映射模板)</label>
+            <div style="display: flex; gap: 4px; margin-top: 4px;">
+              <select class="form-select" id="mapping-template-select" style="font-size: 11px; padding: 4px; flex: 2; height: auto;">
+                <option value="">-- Apply Mapping Template --</option>
+              </select>
+              <button class="btn btn-secondary" id="btn-delete-mapping-template" style="font-size: 11px; padding: 4px 6px; height: auto; justify-content: center; display: flex; align-items: center;" title="Delete Selected Mapping Template">✕</button>
+            </div>
+            <div style="display: flex; gap: 4px; margin-top: 4px;">
+              <input type="text" class="form-input" id="mapping-template-name-input" placeholder="New Mapping Template Name" style="font-size: 11px; padding: 4px; flex: 2; height: auto;">
+              <button class="btn btn-primary" id="btn-save-mapping-template" style="font-size: 11px; padding: 4px 8px; height: auto; justify-content: center; display: flex; align-items: center;">Save Mapping</button>
+            </div>
+          </div>
           <div class="form-group" id="x-axis-group">
             <label for="x-axis-select">X-Axis Column (Categorical/Numeric)</label>
             <select class="form-select" id="x-axis-select"></select>
@@ -755,7 +769,7 @@
               </div>
               <div style="display: flex; gap: 4px; align-items: center;">
                 <input type="text" class="form-input" id="guideline-label-input" placeholder="Label (Optional)" style="font-size: 11px; padding: 4px; flex: 1;">
-                <input type="color" id="guideline-color-picker" value="#ef4444" style="border:none; padding:0; width:22px; height:22px; background:none; cursor:pointer;" title="Line Color">
+                <input type="color" id="guideline-color-picker" value="#353131" style="border:none; padding:0; width:22px; height:22px; background:none; cursor:pointer;" title="Line Color">
               </div>
               <div style="display: flex; gap: 4px; align-items: center;">
                 <select class="form-select" id="guideline-style-select" style="font-size: 11px; padding: 4px; flex: 1; height: auto;">
@@ -770,7 +784,6 @@
                   <option value="rect">Rectangle (矩形)</option>
                   <option value="triangle">Triangle (三角形)</option>
                   <option value="diamond">Diamond (菱形)</option>
-                  <option value="arrow">Arrow (箭头)</option>
                 </select>
               </div>
               <div style="display: flex; gap: 4px; align-items: center;">

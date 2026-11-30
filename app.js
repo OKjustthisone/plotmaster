@@ -206,6 +206,66 @@ let appState = {
   watchPollTimer: null
 };
 
+// ---------------------------------------------------------------------------
+// Per-chart data source helpers
+// Each chart tab owns a reference to its own parsed workbook. Tabs may share
+// the same object when a new chart is created from the current data, but a new
+// import replaces only the active tab's reference so other charts stay intact.
+// ---------------------------------------------------------------------------
+function getPreferredSheetName(sheets, preferredName = '') {
+  const names = Object.keys(sheets || {});
+  if (names.length === 0) return '';
+  return names.includes(preferredName) ? preferredName : names[0];
+}
+
+function getDataSourceRecordFromState() {
+  return {
+    fileName: appState.activeFileName || '',
+    fileHandle: appState.fileHandle || null,
+    activeFile: appState.activeFile || null,
+    sheets: appState.sheets || {},
+    activeSheetName: appState.activeSheetName || '',
+    watchActiveFileName: appState.watchActiveFileName || ''
+  };
+}
+
+function getDataSourceRecordFromTab(tab) {
+  if (!tab) return null;
+  const sheets = tab.sheets || {};
+  return {
+    fileName: tab.fileName || '',
+    fileHandle: tab.fileHandle || null,
+    activeFile: tab.activeFile || null,
+    sheets,
+    activeSheetName: getPreferredSheetName(sheets, tab.activeSheetName || tab.sheetName || ''),
+    watchActiveFileName: tab.watchActiveFileName || ''
+  };
+}
+
+function applyDataSourceRecordToTab(tab, record) {
+  if (!tab || !record) return;
+  const sheets = record.sheets || {};
+  tab.fileName = record.fileName || '';
+  tab.fileHandle = record.fileHandle || null;
+  tab.activeFile = record.activeFile || null;
+  tab.sheets = sheets;
+  tab.activeSheetName = getPreferredSheetName(sheets, record.activeSheetName || tab.activeSheetName || '');
+  tab.sheetName = tab.activeSheetName;
+  tab.watchActiveFileName = record.watchActiveFileName || '';
+}
+
+function assignDataSourceRecordToState(record) {
+  if (!record) return;
+  const sheets = record.sheets || {};
+  appState.activeFileName = record.fileName || '';
+  appState.fileHandle = record.fileHandle || null;
+  appState.activeFile = record.activeFile || null;
+  appState.sheets = sheets;
+  appState.activeSheetName = getPreferredSheetName(sheets, record.activeSheetName || '');
+  appState.activeData = appState.activeSheetName ? appState.sheets[appState.activeSheetName] : null;
+  appState.watchActiveFileName = record.watchActiveFileName || '';
+}
+
 function getFilteredRows() {
   const data = appState.activeData;
   if (!data) return [];
@@ -317,6 +377,7 @@ function init() {
   setupEventListeners();
   setupAnnotationToolbar();
   loadStyleTemplatesDropdown();
+  loadMappingTemplatesDropdown();
   updateStyleSettingsVisibility();
   setupLocalServerHeartbeat();
   if (isFileOrigin() && !appState.watchNotice) {
@@ -677,6 +738,28 @@ function renderYSplitControls(mode, params = null) {
   });
 }
 
+// Manual style owns its colors explicitly. In that mode the palette's
+// prepended black swatch (#000000) is hidden so it cannot be picked as a
+// series color; without manual style the original palette is untouched.
+function isManualStyleEnabled() {
+  if (typeof document === 'undefined' || !document.getElementById) return false;
+  const checkbox = document.getElementById('manual-style-checkbox');
+  return !!(checkbox && checkbox.checked);
+}
+
+function getPaletteColorsForMode(paletteKey, manualStyleEnabled) {
+  const pal = PALETTES[paletteKey] || PALETTES['ggplot2'];
+  const colors = (pal && Array.isArray(pal.colors)) ? pal.colors : ['#3b82f6'];
+  if (manualStyleEnabled && colors[0] === '#000000') {
+    return colors.slice(1);
+  }
+  return colors;
+}
+
+function getPaletteColors(paletteKey) {
+  return getPaletteColorsForMode(paletteKey, isManualStyleEnabled());
+}
+
 // Render the palette choices in the sidebar dropdown
 function renderPalettePicker() {
   if (!DOM.paletteSelect) return;
@@ -729,15 +812,13 @@ function updatePalettePreviewBar() {
   if (!previewBar) return;
   previewBar.innerHTML = '';
   const key = appState.selectedPalette || 'ggplot2';
-  const pal = PALETTES[key];
-  if (pal && pal.colors) {
-    pal.colors.slice(0, 15).forEach(c => {
-      const block = document.createElement('div');
-      block.style.flex = '1';
-      block.style.backgroundColor = c;
-      previewBar.appendChild(block);
-    });
-  }
+  const colors = getPaletteColors(key);
+  colors.slice(0, 15).forEach(c => {
+    const block = document.createElement('div');
+    block.style.flex = '1';
+    block.style.backgroundColor = c;
+    previewBar.appendChild(block);
+  });
 }
 
 function updatePalette2PreviewBar() {
@@ -746,15 +827,13 @@ function updatePalette2PreviewBar() {
   previewBar.innerHTML = '';
   const tab = getActiveTab();
   const key = (tab && tab.palette2) || 'ggplot2';
-  const pal = PALETTES[key];
-  if (pal && pal.colors) {
-    pal.colors.slice(0, 15).forEach(c => {
-      const block = document.createElement('div');
-      block.style.flex = '1';
-      block.style.backgroundColor = c;
-      previewBar.appendChild(block);
-    });
-  }
+  const colors = getPaletteColors(key);
+  colors.slice(0, 15).forEach(c => {
+    const block = document.createElement('div');
+    block.style.flex = '1';
+    block.style.backgroundColor = c;
+    previewBar.appendChild(block);
+  });
 }
 
 // 5. Event Listeners Setup
@@ -1523,11 +1602,49 @@ function setupEventListeners() {
     });
   }
 
+  // Column Mapping Templates listeners
+  const btnSaveMappingTemplate = document.getElementById('btn-save-mapping-template');
+  if (btnSaveMappingTemplate) {
+    btnSaveMappingTemplate.addEventListener('click', (e) => {
+      e.preventDefault();
+      const nameInput = document.getElementById('mapping-template-name-input');
+      saveMappingTemplate(nameInput ? nameInput.value : '');
+    });
+  }
+
+  const btnDeleteMappingTemplate = document.getElementById('btn-delete-mapping-template');
+  if (btnDeleteMappingTemplate) {
+    btnDeleteMappingTemplate.addEventListener('click', (e) => {
+      e.preventDefault();
+      const select = document.getElementById('mapping-template-select');
+      if (select && select.value) {
+        deleteMappingTemplate(select.value);
+      } else {
+        alert('Please select a mapping template to delete.');
+      }
+    });
+  }
+
+  const mappingTemplateSelect = document.getElementById('mapping-template-select');
+  if (mappingTemplateSelect) {
+    mappingTemplateSelect.addEventListener('change', () => {
+      if (mappingTemplateSelect.value) {
+        applyMappingTemplate(mappingTemplateSelect.value);
+      }
+    });
+  }
+
   // Manual styling checkbox and bulk apply button
   const manualStyleCheckbox = document.getElementById('manual-style-checkbox');
   if (manualStyleCheckbox) {
     manualStyleCheckbox.addEventListener('change', () => {
-      updateManualStylesList();
+      if (manualStyleCheckbox.checked) {
+        updateManualStylesList(true);
+      } else {
+        updateManualStylesList();
+      }
+      updatePalettePreviewBar();
+      updatePalette2PreviewBar();
       saveActiveTabState();
       if (appState.activeData) drawChart();
     });
@@ -1555,7 +1672,7 @@ function setupEventListeners() {
       let changed = false;
 
       if (bulkPalette && PALETTES[bulkPalette]) {
-        const colors = PALETTES[bulkPalette].colors;
+        const colors = getPaletteColors(bulkPalette);
         checkedRows.forEach((row, idx) => {
           const cp = row.querySelector('.manual-target-color');
           const ss = row.querySelector('.manual-target-shape');
@@ -1593,14 +1710,24 @@ function setupEventListeners() {
 
 // 6. File Handler Routing
 function handleFile(file) {
-  appState.activeFile = file;
-  appState.activeFileName = file.name;
-  
   const extension = file.name.split('.').pop().toLowerCase();
+
+  // Capture the chart that started this load. Parsing is asynchronous, so the
+  // user may switch tabs before it finishes; the data must still land in the
+  // chart that initiated the import.
+  appState.pendingDataLoad = {
+    chartId: appState.activeChartId,
+    fileName: file.name,
+    fileHandle: appState.fileHandle || null,
+    activeFile: file,
+    watchActiveFileName: appState.watchActiveFileName || ''
+  };
+
   const reader = new FileReader();
 
   reader.onerror = function(e) {
     appState.isRefreshing = false;
+    appState.pendingDataLoad = null;
     alert('Failed to read the file. The file handle may have expired or the file was deleted/replaced. Please drag & drop or select the file again.');
     DOM.fileInput.value = '';
     DOM.fileInput.click();
@@ -1632,6 +1759,7 @@ function handleFile(file) {
     };
     reader.readAsArrayBuffer(file);
   } else if (extension === 'pm' || extension === 'json') {
+    appState.pendingDataLoad = null;
     reader.onload = function(e) {
       try {
         const project = JSON.parse(e.target.result);
@@ -1641,94 +1769,121 @@ function handleFile(file) {
           alert('Invalid project file format.');
         }
       } catch (err) {
+        appState.isRefreshing = false;
         alert('Failed to parse JSON project file: ' + err.message);
       }
     };
     reader.readAsText(file);
   } else {
+    appState.pendingDataLoad = null;
+    appState.isRefreshing = false;
     alert('Unsupported file extension. Please load CSV, TSV, XLSX, XLSM, ODS, MD, PZFX, PRISM, or PM.');
   }
 }
 
-// Set up UI states after file loading
-function onFileLoadSuccess(sheetsMap) {
-  appState.sheets = sheetsMap;
-  
-  // Set sheet selector options
-  const sheetNames = Object.keys(sheetsMap);
-  DOM.sheetSelect.innerHTML = '';
-  sheetNames.forEach(name => {
-    const opt = document.createElement('option');
-    opt.value = name;
-    opt.textContent = name;
-    DOM.sheetSelect.appendChild(opt);
-  });
-
-  if (sheetNames.length > 1) {
-    DOM.sheetSelectorGroup.style.display = 'flex';
-  } else {
-    DOM.sheetSelectorGroup.style.display = 'none';
+function unlockDataWorkspaceUI() {
+  if (DOM.fileStatusBadge) DOM.fileStatusBadge.classList.add('loaded');
+  if (DOM.mappingSection) {
+    DOM.mappingSection.style.opacity = '1';
+    DOM.mappingSection.style.pointerEvents = 'auto';
   }
-
-  if (appState.isRefreshing) {
-    if (!sheetNames.includes(appState.activeSheetName)) {
-      appState.activeSheetName = sheetNames[0];
-    }
-    DOM.sheetSelect.value = appState.activeSheetName;
-    appState.activeData = appState.sheets[appState.activeSheetName];
-
-    updateDataGrid();
-    updateMappingDropdowns();
-
-    const tab = getActiveTab();
-    if (tab) {
-      applyChartTabState(tab);
-    }
-
-    drawChart();
-    appState.isRefreshing = false;
-
-    const btnRefresh = document.getElementById('btn-refresh-data');
-    if (btnRefresh) btnRefresh.style.display = 'flex';
-
-    alert('Data refreshed successfully!');
-    return;
+  if (DOM.plotSection) {
+    DOM.plotSection.style.opacity = '1';
+    DOM.plotSection.style.pointerEvents = 'auto';
   }
+  if (DOM.btnDraw) DOM.btnDraw.style.display = 'flex';
+  if (DOM.placeholderView) DOM.placeholderView.style.display = 'none';
 
-  // Reset tabs
-  appState.savedCharts = [];
-  appState.activeChartId = null;
-
-  // Switch to the first sheet
-  switchActiveSheet(sheetNames[0]);
-  
-  // Create first chart tab
-  createChartTab("Chart 1");
-
-  // Unlock UI Panels
-  DOM.fileStatusBadge.classList.add('loaded');
-  DOM.fileStatusText.textContent = appState.activeFileName;
-  DOM.mappingSection.style.opacity = '1';
-  DOM.mappingSection.style.pointerEvents = 'auto';
-  DOM.plotSection.style.opacity = '1';
-  DOM.plotSection.style.pointerEvents = 'auto';
-  DOM.btnDraw.style.display = 'flex';
-  DOM.placeholderView.style.display = 'none';
-  
   // Show toolbars and stats section
-  document.getElementById('quick-title-editor').style.display = 'flex';
-  document.getElementById('annotation-toolbar').style.display = 'flex';
-  document.getElementById('stats-section').style.opacity = '1';
-  document.getElementById('stats-section').style.pointerEvents = 'auto';
+  const quickEditor = document.getElementById('quick-title-editor');
+  if (quickEditor) quickEditor.style.display = 'flex';
+  const annotationToolbar = document.getElementById('annotation-toolbar');
+  if (annotationToolbar) annotationToolbar.style.display = 'flex';
+  const statsSection = document.getElementById('stats-section');
+  if (statsSection) {
+    statsSection.style.opacity = '1';
+    statsSection.style.pointerEvents = 'auto';
+  }
 
   // Enable download buttons
   [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.exportPzfx, DOM.exportPrism, DOM.copyClipboard, DOM.saveProject].forEach(btn => {
     if (btn) btn.removeAttribute('disabled');
   });
+}
 
-  // Show refresh button
-  const btnRefresh = document.getElementById('btn-refresh-data');
-  if (btnRefresh) btnRefresh.style.display = 'flex';
+// Set up UI states after file loading. Data is attached to the chart tab that
+// started the load; existing tabs keep their own workbooks and mappings.
+function onFileLoadSuccess(sheetsMap) {
+  const sheetNames = Object.keys(sheetsMap || {});
+  if (sheetNames.length === 0) {
+    appState.isRefreshing = false;
+    appState.pendingDataLoad = null;
+    alert('No data was found in the selected file.');
+    return;
+  }
+
+  const loadInfo = appState.pendingDataLoad || {
+    chartId: appState.activeChartId,
+    fileName: appState.activeFileName || 'Loaded data',
+    fileHandle: appState.fileHandle || null,
+    activeFile: appState.activeFile || null,
+    watchActiveFileName: appState.watchActiveFileName || ''
+  };
+  const wasRefresh = appState.isRefreshing;
+  let targetTab = loadInfo.chartId
+    ? appState.savedCharts.find(tab => tab.id === loadInfo.chartId)
+    : null;
+
+  if (!targetTab) {
+    // First import (no chart tab exists yet).
+    appState.sheets = sheetsMap;
+    appState.activeFileName = loadInfo.fileName || 'Loaded data';
+    appState.fileHandle = loadInfo.fileHandle || null;
+    appState.activeFile = loadInfo.activeFile || null;
+    appState.watchActiveFileName = loadInfo.watchActiveFileName || '';
+    appState.activeSheetName = sheetNames[0];
+    appState.activeData = sheetsMap[appState.activeSheetName];
+
+    renderSheetSelectorUI();
+    switchActiveSheet(appState.activeSheetName);
+    targetTab = createChartTab('Chart 1');
+    applyDataSourceRecordToTab(targetTab, getDataSourceRecordFromState());
+  } else {
+    const isActiveTarget = targetTab.id === appState.activeChartId;
+    if (isActiveTarget) {
+      // Preserve the latest mapping/style DOM values before replacing data.
+      saveActiveTabState();
+    }
+
+    const preferredSheet = sheetNames.includes(targetTab.activeSheetName)
+      ? targetTab.activeSheetName
+      : sheetNames[0];
+    const record = {
+      fileName: loadInfo.fileName || targetTab.fileName || 'Loaded data',
+      fileHandle: loadInfo.fileHandle || null,
+      activeFile: loadInfo.activeFile || null,
+      sheets: sheetsMap,
+      activeSheetName: preferredSheet,
+      watchActiveFileName: loadInfo.watchActiveFileName || ''
+    };
+    applyDataSourceRecordToTab(targetTab, record);
+
+    if (isActiveTarget) {
+      assignDataSourceRecordToState(getDataSourceRecordFromTab(targetTab));
+      renderSheetSelectorUI();
+      switchActiveSheet(appState.activeSheetName);
+      applyChartTabState(targetTab);
+    }
+  }
+
+  appState.pendingDataLoad = null;
+  appState.isRefreshing = false;
+  updateDataSourceStatusUI();
+  unlockDataWorkspaceUI();
+
+  if (wasRefresh) {
+    alert('Data refreshed successfully!');
+  }
 }
 
 // 6.1 Detection Folder (File System Access API)
@@ -2299,11 +2454,60 @@ function stopWatchPolling() {
   }
 }
 
+function renderSheetSelectorUI() {
+  if (!DOM.sheetSelect) return;
+  const sheetNames = Object.keys(appState.sheets || {});
+  DOM.sheetSelect.innerHTML = '';
+  sheetNames.forEach(name => {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    DOM.sheetSelect.appendChild(opt);
+  });
+
+  if (sheetNames.length > 0) {
+    DOM.sheetSelect.value = appState.activeSheetName;
+  }
+  if (DOM.sheetSelectorGroup) {
+    DOM.sheetSelectorGroup.style.display = sheetNames.length > 1 ? 'flex' : 'none';
+  }
+}
+
+function updateDataSourceStatusUI() {
+  const hasData = !!(appState.activeData || Object.keys(appState.sheets || {}).length);
+  if (DOM.fileStatusBadge) {
+    DOM.fileStatusBadge.classList.toggle('loaded', hasData);
+  }
+  if (DOM.fileStatusText) {
+    DOM.fileStatusText.textContent = appState.activeFileName || 'No data loaded';
+  }
+
+  const btnRefresh = document.getElementById('btn-refresh-data');
+  if (btnRefresh) {
+    btnRefresh.style.display = (appState.activeFile || appState.fileHandle) ? 'flex' : 'none';
+  }
+
+  if (DOM.watchFileSelect) {
+    const selectedName = appState.watchActiveFileName || '';
+    const hasOption = Array.from(DOM.watchFileSelect.options || []).some(opt => opt.value === selectedName);
+    DOM.watchFileSelect.value = hasOption ? selectedName : '';
+  }
+}
+
 function switchActiveSheet(sheetName) {
+  if (!appState.sheets[sheetName]) return;
   appState.columnFilters = {}; // Reset filters on switch
   appState.activeSheetName = sheetName;
   appState.activeData = appState.sheets[sheetName];
-  
+
+  const tab = getActiveTab();
+  if (tab) {
+    tab.sheets = appState.sheets;
+    tab.activeSheetName = sheetName;
+    tab.sheetName = sheetName;
+  }
+  if (DOM.sheetSelect) DOM.sheetSelect.value = sheetName;
+
   // Update Grid preview
   updateDataGrid();
 
@@ -2481,26 +2685,29 @@ function updateMappingDropdowns() {
   }
   updateStatsGroupsList();
 
-  // Sensible default selections
+  // Sensible default selections. When a saved chart is active, honor its
+  // mapping first so restoring a tab does not wipe its Y columns.
   if (headers.length > 0) {
-    DOM.xSelect.value = appState.isRefreshing && headers.includes(previousX) ? previousX : headers[0];
+    const requestedX = appState.isRefreshing
+      ? previousX
+      : ((tab && tab.xCol) || previousX);
+    DOM.xSelect.value = headers.includes(requestedX) ? requestedX : headers[0];
   }
 
   const defaultNumeric = getFirstNumericColumn() || headers[0] || '';
   const alternateNumeric = getFirstNumericColumn([defaultNumeric]) || defaultNumeric;
   if (DOM.bubbleSizeSelect) {
-    const requested = appState.isRefreshing ? previousBubbleSize : (tab && tab.bubbleSizeCol);
+    const requested = (tab && tab.bubbleSizeCol) || (appState.isRefreshing ? previousBubbleSize : '');
     DOM.bubbleSizeSelect.value = requested && headers.includes(requested) ? requested : alternateNumeric;
   }
   if (DOM.heatmapValueSelect) {
-    const requested = appState.isRefreshing ? previousHeatmapValue : (tab && tab.heatmapValueCol);
+    const requested = (tab && tab.heatmapValueCol) || (appState.isRefreshing ? previousHeatmapValue : '');
     DOM.heatmapValueSelect.value = requested && headers.includes(requested) ? requested : defaultNumeric;
   }
 
-  if (tab && !appState.isRefreshing) {
-    tab.yCols = defaultNumeric ? [defaultNumeric] : [];
-    tab.y2Cols = [];
-    tab.hasY2Axis = false;
+  if (tab) {
+    tab.yCols = (tab.yCols || []).filter(col => headers.includes(col));
+    tab.y2Cols = (tab.y2Cols || []).filter(col => headers.includes(col));
     tab.bubbleSizeCol = DOM.bubbleSizeSelect ? DOM.bubbleSizeSelect.value : '';
     tab.heatmapValueCol = DOM.heatmapValueSelect ? DOM.heatmapValueSelect.value : '';
   }
@@ -3882,7 +4089,7 @@ function drawChart() {
 
   const font = DOM.fontSelect.value;
   const theme = DOM.themeSelect.value;
-  const paletteColors = PALETTES[appState.selectedPalette].colors;
+  const paletteColors = getPaletteColors(appState.selectedPalette);
 
   // Theme settings mapping
   let textStyle = { fontFamily: font, fontSize: 13 };
@@ -4210,7 +4417,7 @@ function drawChart() {
     // Scatter Plot mapping
     axesToPlot.forEach(axisInfo => {
       const { axisIndex, cols, palette, pointSize: activePointSize, pointShape: activePointShape } = axisInfo;
-      const paletteColors = PALETTES[palette]?.colors || PALETTES['ggplot2'].colors;
+      const paletteColors = getPaletteColors(palette);
 
       cols.forEach((yCol, yIdx) => {
         groups.forEach((g, gIdx) => {
@@ -4297,7 +4504,7 @@ function drawChart() {
     // Line / Area Plot mapping (shows means connected by lines + error bars)
     axesToPlot.forEach(axisInfo => {
       const { axisIndex, cols, palette, pointSize: activePointSize, pointShape: activePointShape } = axisInfo;
-      const paletteColors = PALETTES[palette]?.colors || PALETTES['ggplot2'].colors;
+      const paletteColors = getPaletteColors(palette);
 
       cols.forEach((yCol, yIdx) => {
         groups.forEach((g, gIdx) => {
@@ -4472,7 +4679,7 @@ function drawChart() {
 
     axesToPlot.forEach(axisInfo => {
       const { axisIndex, cols, palette, pointSize: activePointSize, pointShape: activePointShape } = axisInfo;
-      const paletteColors = PALETTES[palette]?.colors || PALETTES['ggplot2'].colors;
+      const paletteColors = getPaletteColors(palette);
 
       cols.forEach((yCol, yIdx) => {
         groups.forEach((g, gIdx) => {
@@ -4584,7 +4791,7 @@ function drawChart() {
     
     axesToPlot.forEach(axisInfo => {
       const { axisIndex, cols, palette, pointSize: activePointSize, pointShape: activePointShape } = axisInfo;
-      const paletteColors = PALETTES[palette]?.colors || PALETTES['ggplot2'].colors;
+      const paletteColors = getPaletteColors(palette);
  
       cols.forEach((yCol, yIdx) => {
         groups.forEach((g, gIdx) => {
@@ -4770,7 +4977,7 @@ function drawChart() {
     if (showPoints || showMean) {
       axesToPlot.forEach(axisInfo => {
         const { axisIndex, cols, palette, pointSize: activePointSize, pointShape: activePointShape } = axisInfo;
-        const paletteColors = PALETTES[palette]?.colors || PALETTES['ggplot2'].colors;
+        const paletteColors = getPaletteColors(palette);
 
         cols.forEach((yCol, yIdx) => {
           groups.forEach((g, gIdx) => {
@@ -4884,7 +5091,7 @@ function drawChart() {
 
     axesToPlot.forEach(axisInfo => {
       const { axisIndex, cols, palette, pointSize: activePointSize, pointShape: activePointShape } = axisInfo;
-      const paletteColors = PALETTES[palette]?.colors || PALETTES['ggplot2'].colors;
+      const paletteColors = getPaletteColors(palette);
 
       cols.forEach((yCol, yIdx) => {
         groups.forEach((g, gIdx) => {
@@ -5007,7 +5214,7 @@ function drawChart() {
     if (showPoints || showMean) {
       axesToPlot.forEach(axisInfo => {
         const { axisIndex, cols, palette, pointSize: activePointSize, pointShape: activePointShape } = axisInfo;
-        const paletteColors = PALETTES[palette]?.colors || PALETTES['ggplot2'].colors;
+        const paletteColors = getPaletteColors(palette);
 
         cols.forEach((yCol, yIdx) => {
           groups.forEach((g, gIdx) => {
@@ -5107,7 +5314,7 @@ function drawChart() {
     }
     const binWidth = (upper - lower) / binCount;
     const histogramGroups = gCol ? groups : ['All Data'];
-    const histogramPalette = PALETTES[appState.selectedPalette]?.colors || PALETTES.ggplot2.colors;
+    const histogramPalette = getPaletteColors(appState.selectedPalette);
 
     option.xAxis.type = 'value';
     option.xAxis.name = chartXLabel || xCol;
@@ -5164,7 +5371,7 @@ function drawChart() {
     const minDiameter = Math.min(requestedMinSize, requestedMaxSize);
     const maxDiameter = Math.max(requestedMinSize, requestedMaxSize);
     const bubbleGroups = gCol ? groups : ['All Data'];
-    const bubblePalette = PALETTES[appState.selectedPalette]?.colors || PALETTES.ggplot2.colors;
+    const bubblePalette = getPaletteColors(appState.selectedPalette);
     const bubbleShape = document.getElementById('point-shape-select')?.value || 'circle';
 
     const scaleBubbleDiameter = rawValue => {
@@ -5319,20 +5526,23 @@ function drawChart() {
     const markLineData = [];
     activeTab.markingLines.forEach(ml => {
       const isY = ml.axis === 'y';
-      const symbolType = ml.symbol === 'none' ? 'none' : ml.symbol;
+      const symbolType = ml.symbol === 'none' || ml.symbol === 'arrow' ? 'none' : ml.symbol;
+      const labelPosition = isY ? 'start' : 'end';
+      const lineColor = ml.color || '#353131';
       
       // 1. Line component (if style !== 'none')
       if (ml.style !== 'none') {
         const lineItem = {
           name: ml.label || '',
           lineStyle: {
-            color: ml.color,
+            color: lineColor,
             type: ml.style,
             width: ml.width
           },
           label: {
             show: ml.label ? true : false,
-            position: isY ? 'start' : 'start',
+            position: labelPosition,
+            color: '#353131',
             formatter: ml.label ? `${ml.label}: {c}` : '{c}'
           },
           symbol: ['none', 'none']
@@ -5355,11 +5565,12 @@ function drawChart() {
             width: 0
           },
           itemStyle: {
-            color: ml.color
+            color: lineColor
           },
           label: {
             show: (ml.style === 'none' && ml.label) ? true : false,
-            position: isY ? 'start' : 'start',
+            position: labelPosition,
+            color: '#353131',
             formatter: ml.label ? `${ml.label}: {c}` : '{c}'
           },
           symbol: [symbolType, 'none'],
@@ -5379,6 +5590,7 @@ function drawChart() {
       type: 'line',
       data: [],
       markLine: {
+        symbol: ['none', 'none'],
         data: markLineData
       },
       tooltip: { show: false }
@@ -6043,13 +6255,19 @@ function updateStyleSettingsVisibility() {
 }
 
 function createChartTab(name = null, config = null) {
-  const id = 'chart_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-  const tabName = name || `Chart ${appState.savedCharts.length + 1}`;
+  const id = (config && config.id) ? config.id : 'chart_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+  const tabName = name || (config && config.name) || `Chart ${appState.savedCharts.length + 1}`;
   
   const newChart = config || {
     id: id,
     name: tabName,
     sheetName: appState.activeSheetName || '',
+    fileName: appState.activeFileName || '',
+    fileHandle: appState.fileHandle || null,
+    activeFile: appState.activeFile || null,
+    sheets: appState.sheets || {},
+    activeSheetName: appState.activeSheetName || '',
+    watchActiveFileName: appState.watchActiveFileName || '',
     chartType: appState.currentChartType || 'line',
     xCol: DOM.xSelect.value || '',
     yCols: getEffectiveYCols() || [],
@@ -6144,8 +6362,18 @@ function createChartTab(name = null, config = null) {
     annotations: []
   };
 
+  if (!newChart.sheets) {
+    newChart.fileName = newChart.fileName || appState.activeFileName || '';
+    newChart.fileHandle = newChart.fileHandle || appState.fileHandle || null;
+    newChart.activeFile = newChart.activeFile || appState.activeFile || null;
+    newChart.sheets = appState.sheets || {};
+    newChart.activeSheetName = newChart.activeSheetName || newChart.sheetName || appState.activeSheetName || '';
+    newChart.watchActiveFileName = newChart.watchActiveFileName || appState.watchActiveFileName || '';
+  }
+  newChart.sheetName = getPreferredSheetName(newChart.sheets, newChart.activeSheetName || newChart.sheetName || '');
+
   appState.savedCharts.push(newChart);
-  appState.activeChartId = id;
+  appState.activeChartId = newChart.id;
   
   renderChartTabs();
   applyChartTabState(newChart);
@@ -6156,7 +6384,14 @@ function saveActiveTabState() {
   if (!appState.activeChartId) return;
   const tab = appState.savedCharts.find(c => c.id === appState.activeChartId);
   if (!tab) return;
-  
+
+  // Each chart owns its workbook, selected sheet, and refresh source.
+  tab.fileName = appState.activeFileName || '';
+  tab.fileHandle = appState.fileHandle || null;
+  tab.activeFile = appState.activeFile || null;
+  tab.sheets = appState.sheets || {};
+  tab.activeSheetName = appState.activeSheetName || '';
+  tab.watchActiveFileName = appState.watchActiveFileName || '';
   tab.sheetName = appState.activeSheetName;
   tab.chartType = appState.currentChartType;
   tab.xCol = DOM.xSelect.value;
@@ -6307,17 +6542,26 @@ function saveActiveTabState() {
 function applyChartTabState(tab) {
   if (!tab) return;
   
-  // If sheet changed, switch active sheet
-  if (tab.sheetName && tab.sheetName !== appState.activeSheetName && appState.sheets[tab.sheetName]) {
-    appState.activeSheetName = tab.sheetName;
-    appState.activeData = appState.sheets[tab.sheetName];
-    DOM.sheetSelect.value = tab.sheetName;
-    updateDataGrid();
-    updateMappingDropdowns();
+  // Restore this chart's own data source before restoring mappings/styles.
+  const hasTabData = tab.sheets && Object.keys(tab.sheets).length > 0;
+  if (hasTabData) {
+    const record = getDataSourceRecordFromTab(tab);
+    const dataChanged = record.sheets !== appState.sheets || record.activeSheetName !== appState.activeSheetName;
+    const sourceChanged = record.fileName !== appState.activeFileName || record.fileHandle !== appState.fileHandle;
+    if (dataChanged || sourceChanged) {
+      assignDataSourceRecordToState(record);
+      if (dataChanged) appState.columnFilters = {};
+      renderSheetSelectorUI();
+      updateDataGrid();
+      updateMappingDropdowns();
+    }
   }
+  updateDataSourceStatusUI();
   
   // Restore column selects
-  if (tab.xCol) DOM.xSelect.value = tab.xCol;
+  if (tab.xCol && Array.from(DOM.xSelect.options).some(option => option.value === tab.xCol)) {
+    DOM.xSelect.value = tab.xCol;
+  }
   
   renderYColsUI();
   toggleSecondaryYAxisStyles();
@@ -6565,6 +6809,8 @@ function applyChartTabState(tab) {
     manualStyleCheckbox.checked = !!tab.manualStyleEnabled;
   }
   updateManualStylesList();
+  updatePalettePreviewBar();
+  updatePalette2PreviewBar();
 
   // Restore annotations
   deserializeAnnotations(tab.annotations || []);
@@ -9581,7 +9827,212 @@ function deleteStyleTemplate(name) {
   }
 }
 
-function updateManualStylesList() {
+// ==============================================================================
+// 10.1 Column Mapping Templates (X/Y columns, groups, filters)
+// ==============================================================================
+const LOCAL_STORAGE_KEY_MAPPING_TEMPLATES = 'plotmaster_mapping_templates';
+
+function getStoredMappingTemplates() {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY_MAPPING_TEMPLATES);
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) {
+    console.error('Failed to parse mapping templates from localStorage', e);
+    return {};
+  }
+}
+
+function getMappingTemplateConfigFromUI() {
+  const filterRows = Array.from(document.querySelectorAll('.chart-filter-row')).map(row => {
+    const colSelect = row.querySelector('.chart-filter-col');
+    const opSelect = row.querySelector('.chart-filter-op');
+    const valInput = row.querySelector('.chart-filter-val');
+    if (!colSelect || !opSelect || !valInput) return null;
+    return { col: colSelect.value, op: opSelect.value, val: valInput.value };
+  }).filter(Boolean);
+
+  const groupBoxes = Array.from(document.querySelectorAll('.group-filter-checkbox'));
+  const activeGroups = groupBoxes.length > 0
+    ? groupBoxes.filter(cb => cb.checked).map(cb => cb.value)
+    : null;
+  const splitCheckbox = document.getElementById('group-tabs-checkbox');
+  const tab = getActiveTab();
+
+  return {
+    xCol: DOM.xSelect ? DOM.xSelect.value : '',
+    yCols: getEffectiveYCols(),
+    y2Cols: getY2Cols(),
+    hasY2Axis: !!(tab && tab.hasY2Axis),
+    groupCol: DOM.groupSelect ? DOM.groupSelect.value : '',
+    subgroups: getSubgroups(),
+    bubbleSizeCol: DOM.bubbleSizeSelect ? DOM.bubbleSizeSelect.value : '',
+    heatmapValueCol: DOM.heatmapValueSelect ? DOM.heatmapValueSelect.value : '',
+    chartFilters: filterRows,
+    activeGroups,
+    splitGroups: !!(splitCheckbox && splitCheckbox.checked)
+  };
+}
+
+// Keep only columns that exist in the current data source. Returns the
+// sanitized mapping plus a list of missing saved columns.
+function normalizeMappingTemplate(config, headers) {
+  const available = new Set(headers || []);
+  const missing = [];
+  const keep = (col) => {
+    if (!col) return '';
+    if (available.has(col)) return col;
+    if (!missing.includes(col)) missing.push(col);
+    return '';
+  };
+  const keepList = (cols) => {
+    const out = [];
+    (cols || []).forEach(col => {
+      const kept = keep(col);
+      if (kept && !out.includes(kept)) out.push(kept);
+    });
+    return out;
+  };
+
+  const filters = [];
+  (config && config.chartFilters ? config.chartFilters : []).forEach(filter => {
+    if (!filter || !filter.col) return;
+    if (!available.has(filter.col)) {
+      if (!missing.includes(filter.col)) missing.push(filter.col);
+      return;
+    }
+    filters.push({
+      col: filter.col,
+      op: filter.op || '=',
+      val: filter.val === undefined || filter.val === null ? '' : String(filter.val)
+    });
+  });
+
+  return {
+    xCol: keep(config ? config.xCol : ''),
+    yCols: keepList(config ? config.yCols : []),
+    y2Cols: keepList(config ? config.y2Cols : []),
+    hasY2Axis: !!(config && config.hasY2Axis),
+    groupCol: keep(config ? config.groupCol : ''),
+    subgroups: keepList(config ? config.subgroups : []),
+    bubbleSizeCol: keep(config ? config.bubbleSizeCol : ''),
+    heatmapValueCol: keep(config ? config.heatmapValueCol : ''),
+    chartFilters: filters,
+    activeGroups: config && Array.isArray(config.activeGroups) ? config.activeGroups.slice() : null,
+    splitGroups: !!(config && config.splitGroups),
+    missing
+  };
+}
+
+function saveMappingTemplate(name) {
+  if (!appState.activeData) {
+    alert('Load a data source before saving a mapping template.');
+    return;
+  }
+  if (!name || name.trim() === '') {
+    alert('Please enter a valid mapping template name.');
+    return;
+  }
+
+  const templates = getStoredMappingTemplates();
+  templates[name.trim()] = getMappingTemplateConfigFromUI();
+  localStorage.setItem(LOCAL_STORAGE_KEY_MAPPING_TEMPLATES, JSON.stringify(templates));
+  loadMappingTemplatesDropdown();
+  const select = document.getElementById('mapping-template-select');
+  if (select) select.value = name.trim();
+  const nameInput = document.getElementById('mapping-template-name-input');
+  if (nameInput) nameInput.value = '';
+  alert(`Mapping template "${name.trim()}" saved successfully.`);
+}
+
+function loadMappingTemplatesDropdown() {
+  const select = document.getElementById('mapping-template-select');
+  if (!select) return;
+
+  select.innerHTML = '<option value="">-- Apply Mapping Template --</option>';
+  const templates = getStoredMappingTemplates();
+  Object.keys(templates).forEach(name => {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    select.appendChild(opt);
+  });
+}
+
+function applyMappingTemplate(name) {
+  if (!name) return;
+  const config = getStoredMappingTemplates()[name];
+  if (!config) return;
+  if (!appState.activeData) {
+    alert('Load a data source before applying a mapping template.');
+    return;
+  }
+
+  const tab = getActiveTab();
+  if (!tab) return;
+
+  const headers = appState.activeData.headers || [];
+  const mapping = normalizeMappingTemplate(config, headers);
+  const spec = getPlotSpec(tab.chartType || appState.currentChartType);
+  const xCol = mapping.xCol || headers[0] || '';
+
+  if (xCol) DOM.xSelect.value = xCol;
+  tab.xCol = xCol;
+
+  tab.yCols = mapping.yCols;
+  tab.hasY2Axis = mapping.hasY2Axis && spec.allowY2;
+  tab.y2Cols = tab.hasY2Axis ? mapping.y2Cols : [];
+
+  DOM.groupSelect.value = mapping.groupCol || '';
+  tab.gCol = DOM.groupSelect.value;
+
+  renderSubgroupsUI(mapping.subgroups);
+  renderYColsUI();
+
+  if (DOM.bubbleSizeSelect) {
+    const fallback = getFirstNumericColumn([xCol, ...mapping.yCols]) || getFirstNumericColumn() || headers[0] || '';
+    DOM.bubbleSizeSelect.value = mapping.bubbleSizeCol || fallback;
+    tab.bubbleSizeCol = DOM.bubbleSizeSelect.value;
+  }
+  if (DOM.heatmapValueSelect) {
+    const fallback = getFirstNumericColumn([xCol]) || getFirstNumericColumn() || headers[0] || '';
+    DOM.heatmapValueSelect.value = mapping.heatmapValueCol || fallback;
+    tab.heatmapValueCol = DOM.heatmapValueSelect.value;
+  }
+
+  const filtersContainer = document.getElementById('chart-filters-container');
+  if (filtersContainer) {
+    filtersContainer.innerHTML = '';
+    mapping.chartFilters.forEach(filter => {
+      addChartFilterRow(filter.col, filter.op, filter.val);
+    });
+    if (mapping.chartFilters.length === 0) {
+      addChartFilterRow();
+    }
+  }
+
+  updateColumnMappingInputs(tab.chartType || appState.currentChartType);
+  updateGroupCheckboxes(null, mapping.splitGroups);
+  updateManualStylesList(true);
+  saveActiveTabState();
+  drawChart();
+
+  if (mapping.missing.length > 0) {
+    alert(`Mapping template applied. These saved columns are not in the current data source and were skipped: ${mapping.missing.join(', ')}`);
+  }
+}
+
+function deleteMappingTemplate(name) {
+  if (!name) return;
+  const templates = getStoredMappingTemplates();
+  if (templates[name]) {
+    delete templates[name];
+    localStorage.setItem(LOCAL_STORAGE_KEY_MAPPING_TEMPLATES, JSON.stringify(templates));
+    loadMappingTemplatesDropdown();
+    alert(`Mapping template "${name}" deleted successfully.`);
+  }
+}
+
+function updateManualStylesList(resetGroupDefaults = false) {
   const panel = document.getElementById('manual-styles-panel');
   const checkbox = document.getElementById('manual-style-checkbox');
   if (!panel || !checkbox) return;
@@ -9624,8 +10075,20 @@ function updateManualStylesList() {
     return;
   }
 
+  const isNullGroupTarget = target => {
+    if (!gCol) return false;
+    const group = totalColsCount > 1 ? target.slice(0, target.lastIndexOf(' (')) : target;
+    return group.trim().toLowerCase() === 'null';
+  };
+
   targets.forEach((target, index) => {
-    const saved = manualStyles[target] || { enabled: false, color: getDefaultColorForIdx(index), shape: 'circle' };
+    const defaultEnabled = !!gCol && !isNullGroupTarget(target);
+    const saved = manualStyles[target]
+      ? {
+          ...manualStyles[target],
+          enabled: resetGroupDefaults ? defaultEnabled : manualStyles[target].enabled
+        }
+      : { enabled: defaultEnabled, color: getDefaultColorForIdx(index), shape: 'circle' };
     
     const row = document.createElement('div');
     row.className = 'manual-style-row';
@@ -9702,8 +10165,7 @@ function updateManualStylesList() {
 
 function getDefaultColorForIdx(index) {
   const currentPalette = appState.selectedPalette || 'ggplot2';
-  const pal = PALETTES[currentPalette] || PALETTES['ggplot2'];
-  const colors = (pal && pal.colors) ? pal.colors : ['#3b82f6'];
+  const colors = getPaletteColors(currentPalette);
   return colors[index % colors.length];
 }
 
@@ -9729,30 +10191,98 @@ function getSeriesStyle(seriesName, autoColor, autoShape) {
 // Project Save & Load (.pm file)
 // ==============================================================================
 
-function saveProjectFile() {
-  if (!appState.activeSheetName) return;
-  
-  // Save active tab state first so the JSON contains the latest inputs
-  saveActiveTabState();
+function buildProjectPayload() {
+  const dataSources = [];
+  const dataSourceIds = new Map();
 
-  const project = {
+  const charts = appState.savedCharts.map(tab => {
+    let dataSourceId = null;
+    if (tab.sheets && Object.keys(tab.sheets).length > 0) {
+      if (!dataSourceIds.has(tab.sheets)) {
+        const id = `data_${dataSources.length + 1}`;
+        dataSourceIds.set(tab.sheets, id);
+        dataSources.push({
+          id,
+          fileName: tab.fileName || '',
+          activeSheetName: tab.activeSheetName || tab.sheetName || '',
+          watchActiveFileName: tab.watchActiveFileName || '',
+          sheets: tab.sheets
+        });
+      }
+      dataSourceId = dataSourceIds.get(tab.sheets);
+    }
+
+    const serialized = {};
+    Object.keys(tab).forEach(key => {
+      // File handles and File objects are not JSON-serializable.
+      if (key === 'sheets' || key === 'fileHandle' || key === 'activeFile') return;
+      serialized[key] = tab[key];
+    });
+    serialized.dataSourceId = dataSourceId;
+    return serialized;
+  });
+
+  return {
     fileType: 'plotmaster_project',
-    version: '1.1',
+    version: '1.2',
     activeFileName: appState.activeFileName,
     sheets: appState.sheets,
     activeSheetName: appState.activeSheetName,
     currentChartType: appState.currentChartType,
     selectedPalette: appState.selectedPalette,
-    savedCharts: appState.savedCharts,
+    dataSources,
+    savedCharts: charts,
     activeChartId: appState.activeChartId
   };
+}
 
+function hydrateProjectCharts(project) {
+  const sourceById = new Map();
+  (project.dataSources || []).forEach(source => {
+    if (source && source.id) sourceById.set(source.id, source);
+  });
+
+  const fallbackSheets = project.sheets || {};
+  const fallbackName = project.activeFileName || 'Loaded Project';
+  const fallbackSheet = project.activeSheetName || Object.keys(fallbackSheets)[0] || '';
+
+  return (project.savedCharts || []).map(tab => {
+    const source = tab.dataSourceId ? sourceById.get(tab.dataSourceId) : null;
+    const legacySheets = tab.sheets && Object.keys(tab.sheets).length > 0 ? tab.sheets : fallbackSheets;
+    const sheets = source ? (source.sheets || {}) : legacySheets;
+    const activeSheetName = getPreferredSheetName(
+      sheets,
+      (source && source.activeSheetName) || tab.activeSheetName || tab.sheetName || fallbackSheet
+    );
+
+    return {
+      ...tab,
+      sheets,
+      fileName: (source && source.fileName) || tab.fileName || fallbackName,
+      activeSheetName,
+      sheetName: activeSheetName,
+      watchActiveFileName: (source && source.watchActiveFileName) || tab.watchActiveFileName || '',
+      fileHandle: null,
+      activeFile: null
+    };
+  });
+}
+
+function saveProjectFile() {
+  if (!appState.activeSheetName && !appState.savedCharts.length) return;
+
+  // Save active tab state first so the JSON contains the latest inputs
+  saveActiveTabState();
+
+  const project = buildProjectPayload();
   const jsonStr = JSON.stringify(project, null, 2);
   const blob = new Blob([jsonStr], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   
   const a = document.createElement('a');
-  const nameBase = appState.activeFileName.substring(0, appState.activeFileName.lastIndexOf('.')) || appState.activeFileName;
+  const sourceName = appState.activeFileName || appState.savedCharts[0]?.name || 'plotmaster';
+  const dotIndex = sourceName.lastIndexOf('.');
+  const nameBase = dotIndex > 0 ? sourceName.substring(0, dotIndex) : sourceName;
   a.download = nameBase + '.pm';
   a.href = url;
   document.body.appendChild(a);
@@ -9762,76 +10292,41 @@ function saveProjectFile() {
 }
 
 function loadProject(project) {
+  appState.pendingDataLoad = null;
+  appState.isRefreshing = false;
   appState.activeFile = null;
   appState.fileHandle = null;
-  appState.activeFileName = project.activeFileName || 'Loaded Project';
-  appState.sheets = project.sheets || {};
-  appState.activeSheetName = project.activeSheetName || Object.keys(appState.sheets)[0];
-  appState.activeData = appState.sheets[appState.activeSheetName];
   appState.currentChartType = project.currentChartType || 'line';
   appState.selectedPalette = project.selectedPalette || 'ggplot2';
-  appState.savedCharts = project.savedCharts || [];
-  appState.activeChartId = project.activeChartId || (appState.savedCharts[0] ? appState.savedCharts[0].id : null);
+  appState.savedCharts = hydrateProjectCharts(project);
+  appState.activeChartId = appState.savedCharts.some(tab => tab.id === project.activeChartId)
+    ? project.activeChartId
+    : (appState.savedCharts[0] ? appState.savedCharts[0].id : null);
 
-  // Update sheet select dropdown
-  const sheetNames = Object.keys(appState.sheets);
-  DOM.sheetSelect.innerHTML = '';
-  sheetNames.forEach(name => {
-    const opt = document.createElement('option');
-    opt.value = name;
-    opt.textContent = name;
-    DOM.sheetSelect.appendChild(opt);
-  });
-  DOM.sheetSelect.value = appState.activeSheetName;
-
-  if (sheetNames.length > 1) {
-    DOM.sheetSelectorGroup.style.display = 'flex';
+  const activeTab = appState.savedCharts.find(tab => tab.id === appState.activeChartId);
+  if (activeTab) {
+    assignDataSourceRecordToState(getDataSourceRecordFromTab(activeTab));
   } else {
-    DOM.sheetSelectorGroup.style.display = 'none';
+    appState.activeFileName = project.activeFileName || 'Loaded Project';
+    appState.sheets = project.sheets || {};
+    appState.activeSheetName = getPreferredSheetName(appState.sheets, project.activeSheetName || '');
+    appState.activeData = appState.activeSheetName ? appState.sheets[appState.activeSheetName] : null;
+    appState.watchActiveFileName = '';
   }
 
-  // Update UI file name text
-  DOM.fileStatusBadge.classList.add('loaded');
-  DOM.fileStatusText.textContent = appState.activeFileName;
-
-  // Unlock UI Panels
-  DOM.mappingSection.style.opacity = '1';
-  DOM.mappingSection.style.pointerEvents = 'auto';
-  DOM.plotSection.style.opacity = '1';
-  DOM.plotSection.style.pointerEvents = 'auto';
-  if (DOM.btnDraw) DOM.btnDraw.style.display = 'flex';
-  if (DOM.placeholderView) DOM.placeholderView.style.display = 'none';
-  
-  // Show toolbars and stats section
-  const quickEditor = document.getElementById('quick-title-editor');
-  if (quickEditor) quickEditor.style.display = 'flex';
-  const annotationToolbar = document.getElementById('annotation-toolbar');
-  if (annotationToolbar) annotationToolbar.style.display = 'flex';
-  const statsSection = document.getElementById('stats-section');
-  if (statsSection) {
-    statsSection.style.opacity = '1';
-    statsSection.style.pointerEvents = 'auto';
-  }
-
-  // Enable download / project buttons
-  [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.exportPzfx, DOM.exportPrism, DOM.copyClipboard, DOM.saveProject].forEach(btn => {
-    if (btn) btn.removeAttribute('disabled');
-  });
-
-  // Hide refresh button for loaded projects
-  const btnRefresh = document.getElementById('btn-refresh-data');
-  if (btnRefresh) btnRefresh.style.display = 'none';
+  renderSheetSelectorUI();
+  updateDataGrid();
+  updateMappingDropdowns();
+  updateDataSourceStatusUI();
+  unlockDataWorkspaceUI();
 
   // Render chart tabs list
   renderChartTabs();
 
   // If there's an active chart, load it
-  if (appState.activeChartId) {
-    const tab = appState.savedCharts.find(c => c.id === appState.activeChartId);
-    if (tab) {
-      applyChartTabState(tab);
-    }
-  } else {
+  if (activeTab) {
+    applyChartTabState(activeTab);
+  } else if (appState.activeSheetName) {
     switchActiveSheet(appState.activeSheetName);
   }
 

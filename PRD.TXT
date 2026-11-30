@@ -56,6 +56,13 @@
           re-added once; on the next launch the user clicks the folder and chooses
           "Allow on every visit" to stop repeat prompts. Opening index.html
           directly remains a fallback, but it will re-prompt every session.
+        - Per-chart data ownership: every chart tab stores its own parsed workbook,
+          active sheet, file name/handle, and refresh source. Creating a new chart
+          copies the current data source, but importing or drag & dropping another
+          file replaces only the active chart. Switching tabs restores that chart's
+          data, sheet selector, mappings, and refresh button; earlier charts are
+          never cleared by a later import. Project files (.pm, version 1.2) store
+          per-chart data sources and deduplicate workbooks shared by tabs.
 
    3.2. VARIABLE MAPPING (AESTHETIC MAPPINGS / AES)
         After data selection, users must be able to map active dataset columns to:
@@ -70,6 +77,12 @@
           - Pie/Donut: category/name and positive numeric value.
         - The UI must show required/optional roles per plot and validate numeric mappings
           before rendering; unsupported secondary axes and subgroup controls must be hidden.
+        - Column Mapping Templates: the top of the Column Mapping section must provide
+          a Style-Template-like control to save the current X column, Y/Y2 columns,
+          secondary-axis state, group/subgroup columns, bubble/heatmap roles, chart
+          filters, and group-selection/split state under a name. Templates persist in
+          localStorage. Selecting a template fills every saved parameter that exists
+          in the current data source and reports any saved columns that were skipped.
 
    3.3. PLOT TYPES (10 ggplot2-INSPIRED VISUALIZATIONS)
         1. Scatter Plot (散点图): Numeric X vs Numeric Y. Supports point size/opacity.
@@ -90,6 +103,10 @@
    3.4. COLOR PALETTES (10 PALETTES x 15 COLORS)
         Plotmaster must support 10 distinct, publication-grade palettes. Each palette
         must contain exactly 15 hex colors representing progressive, distinct tones.
+        A black swatch (#000000) is prepended at runtime so charts have a neutral
+        first series. When "Enable Manual Style" is checked, that prepended black
+        swatch must be hidden from palette previews, palette application, and automatic
+        series colors; when unchecked, the black swatch remains.
 
         1. Nature (Nature Publishing Group style):
            #203764, #305496, #8FAADC, #D9E1F2, #1F4E79, #2F5597, #8EA9DB, #D9E1F2,

@@ -23,6 +23,12 @@ Chromium 只会在 HTTP(S) 源上记住 File System Access 的“每次访问时
 
 如果之前把旧快捷方式固定到了任务栏，固定项不会自动更新。请先取消固定，再从 `Plotmaster.lnk` 重新固定。
 
+## 图表、映射与配色
+
+- **每个图表标签页独立保存数据源。** 新建图表会沿用当前数据；之后重新选择文件、拖拽导入或切换检测文件夹中的文件时，只会更新当前图表，之前图表的 Workbook、Sheet 和映射不会被清空。
+- **Column Mapping 顶部提供映射模板。** 输入名称后点击 “Save Mapping”，会记录 X/Y/Y2 列、分组/次级分组、气泡大小/热图数值列、筛选条件和分组勾选状态；选择模板即可自动填入当前数据中存在的列。
+- **Enable Manual Style 与黑色色块。** 勾选后，调色板自动隐藏最前面的黑色（#000000），避免自动配色使用黑色；取消勾选后恢复。
+
 ## 常见问题
 
 - **提示找不到 Node.js**：安装 [Node.js LTS](https://nodejs.org/) 后重试。
@@ -34,7 +40,7 @@ Chromium 只会在 HTTP(S) 源上记住 File System Access 的“每次访问时
 
 ```powershell
 node server.js
-node --test tests/plot-parameter-contract.test.js tests/data-source-watch.test.js tests/local-server.test.js
+node --test tests/plot-parameter-contract.test.js tests/data-source-watch.test.js tests/local-server.test.js tests/chart-isolation-mapping-template.test.js
 ```
 
 `server.js` 只监听 `127.0.0.1`，只提供应用需要的静态文件，并在最后一个 Plotmaster 窗口关闭 5 分钟后自动退出。
