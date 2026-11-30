@@ -138,6 +138,22 @@ assert.equal(evaluate('hydratedCharts[0].fileName'), 'a.xlsx');
 assert.equal(evaluate('hydratedCharts[2].fileName'), 'b.csv');
 assert.equal(evaluate('hydratedCharts[0].fileHandle'), null);
 
+evaluate(`
+  globalThis.projectMerge = mergeImportedProjectCharts(
+    [{ id: 'same', name: 'Existing Chart' }],
+    [{ id: 'same', name: 'Imported Chart' }, { id: 'incoming', name: 'Second Import' }]
+  );
+`);
+assert.equal(evaluate('projectMerge.charts.length'), 3);
+assert.equal(evaluate('projectMerge.charts[0].name'), 'Existing Chart');
+assert.equal(evaluate('projectMerge.charts[1].id'), 'same_imported_2');
+assert.equal(evaluate('projectMerge.charts[2].id'), 'incoming');
+assert.equal(evaluate(`projectMerge.importedIdMap.get('same')`), 'same_imported_2');
+const loadProjectStart = appSource.indexOf('function loadProject(project)');
+const loadProjectBody = appSource.slice(loadProjectStart, appSource.indexOf('// 11. Run application', loadProjectStart));
+assert.match(loadProjectBody, /mergeImportedProjectCharts\(existingCharts, importedCharts\)/);
+assert.match(loadProjectBody, /appState\.savedCharts = merged\.charts;/);
+
 // Loading an older project (top-level sheets only) still works.
 evaluate(`
   globalThis.oldHydrated = hydrateProjectCharts({
@@ -150,6 +166,12 @@ evaluate(`
 assert.equal(evaluate('oldHydrated[0].sheets.S.headers[0]'), 'z');
 assert.equal(evaluate('oldHydrated[0].fileName'), 'old.csv');
 assert.equal(evaluate('oldHydrated[0].activeSheetName'), 'S');
+
+// Style-template selection is stored/restored per chart, and new charts start
+// without inheriting the prior chart's selected template.
+assert.match(appSource, /styleTemplateName: ''/);
+assert.match(appSource, /tab\.styleTemplateName = name;/);
+assert.match(appSource, /styleTemplateSelect\.value = tab\.styleTemplateName \|\| '';/);
 
 // ---------------------------------------------------------------------------
 // 3. Column Mapping template normalization

@@ -1598,6 +1598,9 @@ function setupEventListeners() {
     templateSelect.addEventListener('change', () => {
       if (templateSelect.value) {
         applyStyleTemplate(templateSelect.value);
+      } else {
+        const tab = getActiveTab();
+        if (tab) tab.styleTemplateName = '';
       }
     });
   }
@@ -6283,6 +6286,7 @@ function createChartTab(name = null, config = null) {
     heatmapValueCol: DOM.heatmapValueSelect ? DOM.heatmapValueSelect.value : '',
     selectedPalette: appState.selectedPalette || 'ggplot2',
     palette2: DOM.palette2Select ? DOM.palette2Select.value : 'ggplot2',
+    styleTemplateName: '',
     
     // Style settings
     pointSize: parseInt(DOM.pointSize.value) || 8,
@@ -6590,6 +6594,11 @@ function applyChartTabState(tab) {
       DOM.paletteSelect.value = tab.selectedPalette;
     }
     updatePalettePreviewBar();
+  }
+
+  const styleTemplateSelect = document.getElementById('template-select');
+  if (styleTemplateSelect) {
+    styleTemplateSelect.value = tab.styleTemplateName || '';
   }
 
   if (DOM.palette2Select) {
@@ -9811,6 +9820,10 @@ function applyStyleTemplate(name) {
     document.getElementById('pie-inner-radius-val').textContent = `${config.pieInnerRadius}%`;
   }
 
+  const tab = getActiveTab();
+  if (tab) tab.styleTemplateName = name;
+  const templateSelect = document.getElementById('template-select');
+  if (templateSelect) templateSelect.value = name;
   saveActiveTabState();
   if (appState.activeData) drawChart();
 }
@@ -10267,6 +10280,27 @@ function hydrateProjectCharts(project) {
   });
 }
 
+function mergeImportedProjectCharts(existingCharts, importedCharts) {
+  const usedIds = new Set(existingCharts.map(tab => tab.id));
+  const importedIdMap = new Map();
+  const uniqueImportedCharts = importedCharts.map((tab, index) => {
+    const originalId = tab.id || `imported_chart_${index + 1}`;
+    let id = originalId;
+    let suffix = 2;
+    while (usedIds.has(id)) {
+      id = `${originalId}_imported_${suffix++}`;
+    }
+    usedIds.add(id);
+    if (!importedIdMap.has(originalId)) importedIdMap.set(originalId, id);
+    return { ...tab, id };
+  });
+
+  return {
+    charts: [...existingCharts, ...uniqueImportedCharts],
+    importedIdMap
+  };
+}
+
 function saveProjectFile() {
   if (!appState.activeSheetName && !appState.savedCharts.length) return;
 
@@ -10291,16 +10325,24 @@ function saveProjectFile() {
 }
 
 function loadProject(project) {
+  const existingCharts = appState.savedCharts.slice();
+  const previousActiveChartId = appState.activeChartId;
+  if (existingCharts.length > 0) saveActiveTabState();
+  const importedCharts = hydrateProjectCharts(project);
+  const merged = mergeImportedProjectCharts(existingCharts, importedCharts);
+
   appState.pendingDataLoad = null;
   appState.isRefreshing = false;
   appState.activeFile = null;
   appState.fileHandle = null;
   appState.currentChartType = project.currentChartType || 'line';
   appState.selectedPalette = project.selectedPalette || 'ggplot2';
-  appState.savedCharts = hydrateProjectCharts(project);
-  appState.activeChartId = appState.savedCharts.some(tab => tab.id === project.activeChartId)
-    ? project.activeChartId
-    : (appState.savedCharts[0] ? appState.savedCharts[0].id : null);
+  appState.savedCharts = merged.charts;
+  appState.activeChartId = merged.importedIdMap.get(project.activeChartId)
+    || (importedCharts[0] && merged.importedIdMap.get(importedCharts[0].id))
+    || (existingCharts.some(tab => tab.id === previousActiveChartId)
+      ? previousActiveChartId
+      : (existingCharts[0] ? existingCharts[0].id : null));
 
   const activeTab = appState.savedCharts.find(tab => tab.id === appState.activeChartId);
   if (activeTab) {
