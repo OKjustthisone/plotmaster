@@ -1855,6 +1855,10 @@ function onFileLoadSuccess(sheetsMap) {
       saveActiveTabState();
     }
 
+    if (!wasRefresh) {
+      targetTab.activeGroups = null;
+    }
+
     const preferredSheet = sheetNames.includes(targetTab.activeSheetName)
       ? targetTab.activeSheetName
       : sheetNames[0];
@@ -6948,13 +6952,8 @@ function updateGroupCheckboxes(activeGroups = null, splitChecked = false) {
     cb.className = 'group-filter-checkbox';
     cb.value = g;
     
-    const isBlank = (val) => {
-      const s = String(val).toLowerCase().trim();
-      return s === 'null' || s === 'undefined' || s === '' || s === 'nan';
-    };
-    
     if (activeGroups === null) {
-      cb.checked = !isBlank(g);
+      cb.checked = true;
     } else {
       cb.checked = activeGroups.includes(g);
     }

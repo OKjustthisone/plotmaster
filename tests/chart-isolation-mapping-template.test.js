@@ -25,6 +25,7 @@ const onFileLoadBody = appSource.slice(onFileLoadStart, onFileLoadEnd);
 assert.doesNotMatch(onFileLoadBody, /appState\.savedCharts\s*=\s*\[\s*\]/, 'New imports must not clear existing charts');
 assert.match(onFileLoadBody, /pendingDataLoad/, 'Imports must target the chart that started them');
 assert.match(onFileLoadBody, /targetTab/, 'Imports must update the target chart tab');
+assert.match(onFileLoadBody, /if \(!wasRefresh\)\s*\{\s*targetTab\.activeGroups = null;/, 'A new data source must reset saved group filters to the all-groups default');
 
 // ---------------------------------------------------------------------------
 // 1. Per-chart data source isolation
@@ -333,6 +334,48 @@ const manualStyleSelectionsByTarget = Object.fromEntries(
     .map(({ target, checked }) => [target, checked])
 );
 assert.deepEqual(manualStyleSelectionsByTarget, { A: true, null: false, B: true });
+
+// A new/default group checklist selects every available group.
+evaluate(`
+  const makeGroupNode = () => ({
+    style: {},
+    children: [],
+    addEventListener() {},
+    appendChild(child) { this.children.push(child); },
+    set innerHTML(value) {
+      if (value === '') this.children = [];
+    }
+  });
+  globalThis.groupOptionsContainer = makeGroupNode();
+  globalThis.groupCheckboxesList = makeGroupNode();
+  globalThis.groupTabsBar = makeGroupNode();
+  globalThis.groupTabsCheckbox = { checked: false };
+  document = {
+    getElementById(id) {
+      if (id === 'group-options-container') return groupOptionsContainer;
+      if (id === 'group-checkboxes-list') return groupCheckboxesList;
+      if (id === 'group-tabs-checkbox') return groupTabsCheckbox;
+      if (id === 'group-tabs-bar') return groupTabsBar;
+      return null;
+    },
+    createElement() { return makeGroupNode(); }
+  };
+  DOM.groupSelect = { value: 'group' };
+  appState.currentChartType = 'line';
+  appState.activeData = {
+    rows: [{ group: 'A' }, { group: 'null' }, { group: 'B' }]
+  };
+  getSubgroups = () => [];
+  updateGroupCheckboxes(null);
+  globalThis.defaultGroupSelections = groupCheckboxesList.children.slice(1).map(label => ({
+    group: label.children[0].value,
+    checked: label.children[0].checked
+  }));
+`);
+assert.ok(
+  JSON.parse(evaluate('JSON.stringify(defaultGroupSelections)')).every(({ checked }) => checked),
+  'Default group checklist should select all available groups'
+);
 
 // Guide lines are arrow-free, with labels above vertical and left of
 // horizontal lines.
