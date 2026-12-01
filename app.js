@@ -458,6 +458,64 @@ function isNonEmptyValue(value) {
   return value !== null && value !== undefined && String(value).trim() !== '';
 }
 
+// A blank-looking cell is missing data, not a numeric zero. Keep this check
+// centralized so Excel, CSV, Markdown, PZFX, PRISM and edited table cells all
+// follow the same rule.
+function isBlankDataValue(value) {
+  return value === null || value === undefined ||
+    (typeof value === 'string' && value.trim() === '');
+}
+
+// Convert only real finite numbers. Anything blank or non-numeric becomes null
+// so chart code can skip it or leave a gap instead of plotting it at y = 0.
+function toFiniteNumber(value) {
+  return isFiniteNumericValue(value) ? Number(value) : null;
+}
+
+function normalizeBlankDataValue(value) {
+  return isBlankDataValue(value) ? null : value;
+}
+
+// String form for categories/groups. Unlike `value || ''`, this keeps a real
+// numeric zero as "0" and only maps missing/blank values to an empty label.
+function categoryLabel(value) {
+  return isNonEmptyValue(value) ? String(value) : '';
+}
+
+// Join one or more category columns into the key used by group filters, split
+// tabs, and combined X categories. Missing columns stay empty, but a real zero
+// must survive as "0" instead of collapsing into the blank label.
+function buildCategoryKey(row, columns) {
+  return (columns || []).map(col => categoryLabel(row ? row[col] : undefined)).join(' - ');
+}
+
+function normalizeWorkbookBlanks(sheets) {
+  Object.values(sheets || {}).forEach(sheet => {
+    if (!sheet || !Array.isArray(sheet.rows)) return;
+    sheet.rows.forEach(row => {
+      if (!row || typeof row !== 'object') return;
+      Object.keys(row).forEach(key => {
+        row[key] = normalizeBlankDataValue(row[key]);
+      });
+    });
+  });
+  return sheets;
+}
+
+// Group samples by X for line/area charts. X values with only blanks are kept
+// with an empty array so the renderer can draw a gap at that X position.
+function buildLineValueMap(rows, xValueGetter, yCol) {
+  const valueMap = new Map();
+  (rows || []).forEach(row => {
+    const xValue = xValueGetter(row);
+    if (!isNonEmptyValue(xValue)) return;
+    if (!valueMap.has(xValue)) valueMap.set(xValue, []);
+    const yValue = toFiniteNumber(row[yCol]);
+    if (yValue !== null) valueMap.get(xValue).push(yValue);
+  });
+  return valueMap;
+}
+
 function columnHasNumericData(columnName, rows = null) {
   if (!columnName) return false;
   const sourceRows = rows || (appState.activeData ? appState.activeData.rows : []);
@@ -1816,8 +1874,9 @@ function unlockDataWorkspaceUI() {
 
 // Set up UI states after file loading. Data is attached to the chart tab that
 // started the load; existing tabs keep their own workbooks and mappings.
-function onFileLoadSuccess(sheetsMap) {
-  const sheetNames = Object.keys(sheetsMap || {});
+function onFileLoadSuccess(rawSheetsMap) {
+  const sheetsMap = normalizeWorkbookBlanks(rawSheetsMap || {});
+  const sheetNames = Object.keys(sheetsMap);
   if (sheetNames.length === 0) {
     appState.isRefreshing = false;
     appState.pendingDataLoad = null;
@@ -3142,7 +3201,7 @@ function getPlotFilteredRows() {
 
 // Helper to coerce value into numeric if possible
 function coerceNumber(val) {
-  if (val === null || val === undefined || val === '') return null;
+  if (isBlankDataValue(val)) return null;
   const num = Number(val);
   return isNaN(num) ? val : num;
 }
@@ -3485,8 +3544,8 @@ function getPlotDimensions() {
       let dataMax = -Infinity;
       rows.forEach(r => {
         yCols.forEach(col => {
-          const val = parseFloat(r[col]);
-          if (!isNaN(val)) {
+          const val = toFiniteNumber(r[col]);
+          if (val !== null) {
             if (val > dataMax) dataMax = val;
             if (val < dataMin) dataMin = val;
           }
@@ -3531,8 +3590,8 @@ function getPlotDimensions() {
       let dataMax = -Infinity;
       rows.forEach(r => {
         y2Cols.forEach(col => {
-          const val = parseFloat(r[col]);
-          if (!isNaN(val)) {
+          const val = toFiniteNumber(r[col]);
+          if (val !== null) {
             if (val > dataMax) dataMax = val;
             if (val < dataMin) dataMin = val;
           }
@@ -3581,7 +3640,7 @@ function getPlotDimensions() {
     const rows = appState.activeData.rows || [];
     rows.forEach(r => {
       colsToCheck.forEach(col => {
-        const val = String(r[col] || '');
+        const val = categoryLabel(r[col]);
         if (val.length > maxXCharCount) maxXCharCount = val.length;
       });
     });
@@ -3797,23 +3856,19 @@ function drawChart() {
   const subgroups = spec.allowSubgroups && typeof getSubgroups === 'function' ? getSubgroups() : [];
   const hasSubgroups = subgroups.length > 0;
 
+  function getCategoryColumns() {
+    const cols = [];
+    if (gCol) cols.push(gCol);
+    subgroups.forEach(subg => cols.push(subg));
+    return cols;
+  }
+
   function getCombinedGroupKey(row) {
-    const parts = [];
-    if (gCol) parts.push(String(row[gCol] || ''));
-    subgroups.forEach(subg => {
-      parts.push(String(row[subg] || ''));
-    });
-    return parts.join(' - ');
+    return buildCategoryKey(row, getCategoryColumns());
   }
 
   function getCombinedGroupKeyForX(row) {
-    const parts = [];
-    parts.push(String(row[xCol] || ''));
-    if (gCol) parts.push(String(row[gCol] || ''));
-    subgroups.forEach(subg => {
-      parts.push(String(row[subg] || ''));
-    });
-    return parts.join(' - ');
+    return buildCategoryKey(row, [xCol].concat(getCategoryColumns()));
   }
 
   const fillOpacity = document.getElementById('style-opacity-slider') ? parseFloat(document.getElementById('style-opacity-slider').value) : 0.8;
@@ -3856,14 +3911,15 @@ function drawChart() {
     const combinedCats = [];
     const seen = new Set();
     plotRows.forEach(r => {
+      if (!isNonEmptyValue(r[xCol])) return;
       const key = getCombinedGroupKeyForX(r);
       if (!seen.has(key)) {
         seen.add(key);
         combinedCats.push({
           key: key,
-          xVal: String(r[xCol] || ''),
-          gVal: gCol ? String(r[gCol] || '') : '',
-          subgVals: subgroups.map(subg => String(r[subg] || ''))
+          xVal: categoryLabel(r[xCol]),
+          gVal: gCol ? categoryLabel(r[gCol]) : '',
+          subgVals: subgroups.map(subg => categoryLabel(r[subg]))
         });
       }
     });
@@ -4018,8 +4074,8 @@ function drawChart() {
       // 1. Gather all raw values if they are being plotted
       if (includeRawVals) {
         allRows.forEach(r => {
-          const v = Number(r[yCol]);
-          if (!isNaN(v) && r[yCol] !== null && r[yCol] !== undefined && r[yCol] !== '') {
+          const v = toFiniteNumber(r[yCol]);
+          if (v !== null) {
             if (v < minVal) minVal = v;
             if (v > maxVal) maxVal = v;
           }
@@ -4246,7 +4302,7 @@ function drawChart() {
   let maxXCharCount = 0;
   if (appState.activeData) {
     const rows = plotRows || [];
-    const xVals = [...new Set(rows.map(r => String(r[xCol] || '')))];
+    const xVals = [...new Set(rows.map(r => categoryLabel(r[xCol])))];
     xVals.forEach(x => {
       if (x.length > maxXCharCount) maxXCharCount = x.length;
     });
@@ -4274,6 +4330,7 @@ function drawChart() {
           if (p.seriesName.endsWith('Error') || p.seriesName.includes('(Scatter)') || p.seriesName.includes('(Mean)')) return;
           const val = p.value;
           if (val === null || val === undefined) return;
+          if (Array.isArray(val) && (val[1] === null || val[1] === undefined)) return;
           if (Array.isArray(val) && val.every(v => v === null || v === undefined)) return;
           
           let valStr = '';
@@ -4441,11 +4498,11 @@ function drawChart() {
           });
           const seriesData = matchRows
             .map(r => {
-              const yValue = isFiniteNumericValue(r[yCol]) ? Number(r[yCol]) : null;
+              const yValue = toFiniteNumber(r[yCol]);
               if (hasSubgroups) return [getCombinedGroupKeyForX(r), yValue];
               return [r[xCol], yValue];
             })
-            .filter(pt => pt[0] !== null && pt[0] !== '' && Number.isFinite(pt[1]));
+            .filter(pt => isNonEmptyValue(pt[0]) && pt[1] !== null);
 
           if (hasSubgroups) {
             option.xAxis.type = 'category';
@@ -4526,13 +4583,13 @@ function drawChart() {
             if (hasSubgroups) return getCombinedGroupKey(r) === g;
             return !gCol || String(r[gCol]) === g;
           });
-          const rawPoints = matchRows
+          const allPoints = matchRows
             .map(r => {
-              const yValue = isFiniteNumericValue(r[yCol]) ? Number(r[yCol]) : null;
-              if (hasSubgroups) return [getCombinedGroupKeyForX(r), yValue];
-              return [r[xCol], yValue];
+              const xValue = hasSubgroups ? getCombinedGroupKeyForX(r) : r[xCol];
+              return [xValue, toFiniteNumber(r[yCol])];
             })
-            .filter(pt => pt[0] !== null && pt[0] !== '' && Number.isFinite(pt[1]));
+            .filter(pt => isNonEmptyValue(pt[0]));
+          const rawPoints = allPoints.filter(pt => pt[1] !== null);
 
           if (rawPoints.length === 0) return;
 
@@ -4542,14 +4599,13 @@ function drawChart() {
             option.xAxis.type = isNumeric(rawPoints.map(d => d[0])) ? 'value' : 'category';
           }
 
-          // Group by X values to calculate mean & error bars
-          const xMap = new Map();
-          rawPoints.forEach(pt => {
-            const xVal = pt[0];
-            const yVal = Number(pt[1]);
-            if (!xMap.has(xVal)) xMap.set(xVal, []);
-            xMap.get(xVal).push(yVal);
-          });
+          // Keep X values whose samples are all blank. They become a gap in the
+          // line instead of a point at zero; valid X values carry the samples.
+          const xMap = buildLineValueMap(
+            matchRows,
+            r => (hasSubgroups ? getCombinedGroupKeyForX(r) : r[xCol]),
+            yCol
+          );
 
           const sortedX = Array.from(xMap.keys());
           if (option.xAxis.type === 'value') {
@@ -4563,7 +4619,11 @@ function drawChart() {
           const lineData = [];
           const errorData = [];
           sortedX.forEach(x => {
-            const vals = xMap.get(x);
+            const vals = xMap.get(x) || [];
+            if (vals.length === 0) {
+              lineData.push([x, null]);
+              return;
+            }
             const stats = getErrorBarStats(vals, errorBarType);
             lineData.push([x, parseFloat(stats.mean.toFixed(4))]);
             
@@ -4577,11 +4637,12 @@ function drawChart() {
           const showPoints = document.getElementById('show-points-checkbox').checked;
 
           if (individualCurvesChecked) {
-            // Group rows by replicate index
+            // Group rows by replicate index. Blank samples stay in place as
+            // null gaps so a missing replicate is never drawn at zero.
             const xRepMap = new Map();
             matchRows.forEach(r => {
               const xVal = hasSubgroups ? getCombinedGroupKeyForX(r) : r[xCol];
-              if (xVal === null || xVal === undefined || r[yCol] === null || r[yCol] === undefined) return;
+              if (!isNonEmptyValue(xVal)) return;
               if (!xRepMap.has(xVal)) xRepMap.set(xVal, []);
               xRepMap.get(xVal).push(r);
             });
@@ -4595,17 +4656,16 @@ function drawChart() {
               const curveData = [];
               sortedX.forEach(x => {
                 const rowsAtX = xRepMap.get(x) || [];
-                if (rowsAtX[repIdx]) {
-                  curveData.push([x, Number(rowsAtX[repIdx][yCol])]);
-                }
+                const row = rowsAtX[repIdx];
+                curveData.push([x, row ? toFiniteNumber(row[yCol]) : null]);
               });
               
-              if (curveData.length > 0) {
+              if (curveData.some(pt => pt[1] !== null)) {
                 const curveSymbolConfig = getSymbolConfig(color, Math.max(3, activePointSize - 2), true, currentShape);
                 const seriesObj = {
                   name: seriesName, // same name for unified legend toggle
                   type: 'line',
-                  connectNulls: true,
+                  connectNulls: false,
                   yAxisIndex: axisIndex,
                   lineStyle: { width: Math.max(1, lineWidth - 1), color: color, opacity: 0.6, type: lineType },
                   symbol: curveSymbolConfig.symbol,
@@ -4624,7 +4684,7 @@ function drawChart() {
             const seriesObj = {
               name: seriesName,
               type: 'line',
-              connectNulls: true,
+              connectNulls: false,
               yAxisIndex: axisIndex,
               lineStyle: { width: lineWidth, color: color, type: lineType },
               symbol: meanSymbolConfig.symbol,
@@ -4681,7 +4741,7 @@ function drawChart() {
 
   } else if (type === 'bar') {
     // Bar Plot mapping
-    const barCategories = hasSubgroups ? xCategories : [...new Set(plotRows.map(r => String(r[xCol])))];
+    const barCategories = hasSubgroups ? xCategories : [...new Set(plotRows.filter(r => isNonEmptyValue(r[xCol])).map(r => String(r[xCol])))];
     option.xAxis.data = barCategories;
 
     axesToPlot.forEach(axisInfo => {
@@ -4710,7 +4770,9 @@ function drawChart() {
               }
               return String(r[xCol]) === cat && (!gCol || String(r[gCol]) === g);
             });
-            const vals = matchRows.filter(r => isFiniteNumericValue(r[yCol])).map(r => Number(r[yCol]));
+            const vals = matchRows
+              .map(r => toFiniteNumber(r[yCol]))
+              .filter(v => v !== null);
             
             if (vals.length === 0) {
               barData.push(null);
@@ -4793,7 +4855,7 @@ function drawChart() {
   } else if (type === 'box') {
     const boxNotch = document.getElementById('style-boxnotch-select')?.value || 'standard';
     // Boxplot calculations
-    const boxCategories = hasSubgroups ? xCategories : [...new Set(plotRows.map(r => String(r[xCol])))];
+    const boxCategories = hasSubgroups ? xCategories : [...new Set(plotRows.filter(r => isNonEmptyValue(r[xCol])).map(r => String(r[xCol])))];
     option.xAxis.data = boxCategories;
     
     axesToPlot.forEach(axisInfo => {
@@ -4817,8 +4879,8 @@ function drawChart() {
                 }
                 return String(r[xCol]) === cat && (!gCol || String(r[gCol]) === g);
               })
-              .filter(r => isFiniteNumericValue(r[yCol]))
-              .map(r => Number(r[yCol]));
+              .map(r => toFiniteNumber(r[yCol]))
+              .filter(v => v !== null);
             if (vals.length === 0) return [null, null, null, null, null];
             return calculateBoxplotStats(vals);
           });
@@ -4833,8 +4895,8 @@ function drawChart() {
                   }
                   return String(r[xCol]) === cat && (!gCol || String(r[gCol]) === g);
                 })
-                .filter(r => isFiniteNumericValue(r[yCol]))
-                .map(r => Number(r[yCol]));
+                .map(r => toFiniteNumber(r[yCol]))
+                .filter(v => v !== null);
               if (vals.length === 0) return;
               const stats = calculateBoxplotStats(vals);
               const iqr = stats[3] - stats[1];
@@ -5006,8 +5068,8 @@ function drawChart() {
                   }
                   return String(r[xCol]) === cat && (!gCol || String(r[gCol]) === g);
                 })
-                .filter(r => isFiniteNumericValue(r[yCol]))
-                .map(r => Number(r[yCol]));
+                .map(r => toFiniteNumber(r[yCol]))
+                .filter(v => v !== null);
                 
               if (vals.length === 0) return;
               
@@ -5072,7 +5134,7 @@ function drawChart() {
     }
 
   } else if (type === 'violin') {
-    const violinCategories = hasSubgroups ? xCategories : [...new Set(plotRows.map(r => String(r[xCol])))];
+    const violinCategories = hasSubgroups ? xCategories : [...new Set(plotRows.filter(r => isNonEmptyValue(r[xCol])).map(r => String(r[xCol])))];
     option.xAxis.data = violinCategories;
     
     // Pre-calculate max count per category/group for Proportional N Scaling
@@ -5082,6 +5144,7 @@ function drawChart() {
       violinCategories.forEach(cat => {
         groups.forEach(g => {
           const count = plotRows.filter(r => {
+            if (!isFiniteNumericValue(r[yCol])) return false;
             if (hasSubgroups) {
               return getCombinedGroupKeyForX(r) === cat && getCombinedGroupKey(r) === g;
             }
@@ -5117,8 +5180,8 @@ function drawChart() {
                 }
                 return String(r[xCol]) === cat && (!gCol || String(r[gCol]) === g);
               })
-              .filter(r => isFiniteNumericValue(r[yCol]))
-              .map(r => Number(r[yCol]));
+              .map(r => toFiniteNumber(r[yCol]))
+              .filter(v => v !== null);
 
             if (vals.length < 2) return; // Need at least 2 points for density
 
@@ -5243,8 +5306,8 @@ function drawChart() {
                   }
                   return String(r[xCol]) === cat && (!gCol || String(r[gCol]) === g);
                 })
-                .filter(r => isFiniteNumericValue(r[yCol]))
-                .map(r => Number(r[yCol]));
+                .map(r => toFiniteNumber(r[yCol]))
+                .filter(v => v !== null);
                 
               if (vals.length === 0) return;
               
@@ -5488,8 +5551,8 @@ function drawChart() {
     const activeY = yCols[0];
     const innerRadius = DOM.pieInnerRadius ? Math.max(0, Math.min(65, parseInt(DOM.pieInnerRadius.value, 10))) : 40;
     const slices = plotRows.filter(r => isNonEmptyValue(r[xCol])).map(r => {
-      return { value: Number(r[activeY]), name: String(r[xCol]) };
-    }).filter(d => !isNaN(d.value) && d.value > 0);
+      return { value: toFiniteNumber(r[activeY]), name: String(r[xCol]) };
+    }).filter(d => d.value !== null && d.value > 0);
 
     const aggregatedSlices = [];
     const categoryList = [...new Set(slices.map(s => s.name))];
@@ -6930,12 +6993,10 @@ function updateGroupCheckboxes(activeGroups = null, splitChecked = false) {
   const rows = appState.activeData ? appState.activeData.rows : [];
   
   function getCombinedGroupKey(row) {
-    const parts = [];
-    if (gCol) parts.push(String(row[gCol] || ''));
-    subgroups.forEach(subg => {
-      parts.push(String(row[subg] || ''));
-    });
-    return parts.join(' - ');
+    const cols = [];
+    if (gCol) cols.push(gCol);
+    subgroups.forEach(subg => cols.push(subg));
+    return buildCategoryKey(row, cols);
   }
 
   const uniqueGroups = [...new Set(rows.map(r => getCombinedGroupKey(r)).filter(v => v !== null && v !== 'undefined' && v !== ''))].sort(naturalCompare);
@@ -7865,8 +7926,8 @@ function addSignificanceBarOld() {
       return;
     }
     
-    const valsA = rows.filter(r => (!gCol && String(r[xCol]) === grpA) || (gCol && String(r[gCol]) === grpA)).map(r => Number(r[yCol])).filter(v => !isNaN(v));
-    const valsB = rows.filter(r => (!gCol && String(r[xCol]) === grpB) || (gCol && String(r[gCol]) === grpB)).map(r => Number(r[yCol])).filter(v => !isNaN(v));
+    const valsA = rows.filter(r => (!gCol && String(r[xCol]) === grpA) || (gCol && String(r[gCol]) === grpA)).map(r => toFiniteNumber(r[yCol])).filter(v => v !== null);
+    const valsB = rows.filter(r => (!gCol && String(r[xCol]) === grpB) || (gCol && String(r[gCol]) === grpB)).map(r => toFiniteNumber(r[yCol])).filter(v => v !== null);
     const maxVal = Math.max(...valsA, ...valsB) || 0;
     
     const range = (maxVal === 0) ? 10 : maxVal * 0.1;
@@ -7985,8 +8046,8 @@ function addSignificanceBarOld() {
       return;
     }
     
-    const valsA = rows.filter(r => (!gCol && String(r[xCol]) === grpA) || (gCol && String(r[gCol]) === grpA)).map(r => Number(r[yCol])).filter(v => !isNaN(v));
-    const valsB = rows.filter(r => (!gCol && String(r[xCol]) === grpB) || (gCol && String(r[gCol]) === grpB)).map(r => Number(r[yCol])).filter(v => !isNaN(v));
+    const valsA = rows.filter(r => (!gCol && String(r[xCol]) === grpA) || (gCol && String(r[gCol]) === grpA)).map(r => toFiniteNumber(r[yCol])).filter(v => v !== null);
+    const valsB = rows.filter(r => (!gCol && String(r[xCol]) === grpB) || (gCol && String(r[gCol]) === grpB)).map(r => toFiniteNumber(r[yCol])).filter(v => v !== null);
     const maxVal = Math.max(...valsA, ...valsB) || 0;
     const range = (maxVal === 0) ? 10 : maxVal * 0.15;
     const barYVal = maxVal + range;
@@ -7999,8 +8060,8 @@ function addSignificanceBarOld() {
       return;
     }
     
-    const cleanRowsA = rows.filter(r => ((!gCol && String(r[xCol]) === grpA) || (gCol && String(r[gCol]) === grpA)) && r[yCol] !== null && !isNaN(Number(r[yCol]))).map(r => Number(r[yCol]));
-    const cleanRowsB = rows.filter(r => ((!gCol && String(r[xCol]) === grpB) || (gCol && String(r[gCol]) === grpB)) && r[yCol] !== null && !isNaN(Number(r[yCol]))).map(r => Number(r[yCol]));
+    const cleanRowsA = rows.filter(r => (!gCol && String(r[xCol]) === grpA) || (gCol && String(r[gCol]) === grpA)).map(r => toFiniteNumber(r[yCol])).filter(v => v !== null);
+    const cleanRowsB = rows.filter(r => (!gCol && String(r[xCol]) === grpB) || (gCol && String(r[gCol]) === grpB)).map(r => toFiniteNumber(r[yCol])).filter(v => v !== null);
     
     let comparisonSymbol = 'ns';
     if (cleanRowsA.length >= 2 && cleanRowsB.length >= 2) {
@@ -9555,8 +9616,8 @@ function addSignificanceBar() {
     return;
   }
   
-  const valsA = rows.filter(r => (!gCol && String(r[xCol]) === grpA) || (gCol && String(r[gCol]) === grpA)).map(r => Number(r[yCol])).filter(v => !isNaN(v));
-  const valsB = rows.filter(r => (!gCol && String(r[xCol]) === grpB) || (gCol && String(r[gCol]) === grpB)).map(r => Number(r[yCol])).filter(v => !isNaN(v));
+  const valsA = rows.filter(r => (!gCol && String(r[xCol]) === grpA) || (gCol && String(r[gCol]) === grpA)).map(r => toFiniteNumber(r[yCol])).filter(v => v !== null);
+  const valsB = rows.filter(r => (!gCol && String(r[xCol]) === grpB) || (gCol && String(r[gCol]) === grpB)).map(r => toFiniteNumber(r[yCol])).filter(v => v !== null);
   const maxVal = Math.max(...valsA, ...valsB) || 0;
   
   // Stagger significance bars if there are already some significance bars
@@ -10261,7 +10322,7 @@ function hydrateProjectCharts(project) {
   return (project.savedCharts || []).map(tab => {
     const source = tab.dataSourceId ? sourceById.get(tab.dataSourceId) : null;
     const legacySheets = tab.sheets && Object.keys(tab.sheets).length > 0 ? tab.sheets : fallbackSheets;
-    const sheets = source ? (source.sheets || {}) : legacySheets;
+    const sheets = normalizeWorkbookBlanks(source ? (source.sheets || {}) : legacySheets);
     const activeSheetName = getPreferredSheetName(
       sheets,
       (source && source.activeSheetName) || tab.activeSheetName || tab.sheetName || fallbackSheet
@@ -10349,7 +10410,7 @@ function loadProject(project) {
     assignDataSourceRecordToState(getDataSourceRecordFromTab(activeTab));
   } else {
     appState.activeFileName = project.activeFileName || 'Loaded Project';
-    appState.sheets = project.sheets || {};
+    appState.sheets = normalizeWorkbookBlanks(project.sheets || {});
     appState.activeSheetName = getPreferredSheetName(appState.sheets, project.activeSheetName || '');
     appState.activeData = appState.activeSheetName ? appState.sheets[appState.activeSheetName] : null;
     appState.watchActiveFileName = '';
