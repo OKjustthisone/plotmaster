@@ -5,6 +5,7 @@ const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..');
 const appSource = fs.readFileSync(path.join(projectRoot, 'app.js'), 'utf8');
+const htmlSource = fs.readFileSync(path.join(projectRoot, 'index.html'), 'utf8');
 const context = vm.createContext({
   console,
   window: {},
@@ -103,21 +104,45 @@ assert.deepEqual(JSON.parse(evaluate('JSON.stringify(Array.from(lineMap))')), [
   ['C', [0, 3]],
 ]);
 
-// Verify the chart builder uses the gap representation and never bridges it.
+// Verify the chart builder keeps the gap representation but connects the
+// nearest valid points by default, so a missing timepoint never draws y = 0.
 assert.match(
   appSource,
   /lineData\.push\(\[x, null\]\)/,
-  'A line category with no valid samples must produce a null gap'
+  'A line category with no valid samples must be represented as null'
 );
 assert.equal(
-  (appSource.match(/connectNulls:\s*false/g) || []).length >= 2,
+  evaluate(`shouldConnectMissingLines()`),
   true,
-  'Mean and replicate line series must not connect across missing samples'
+  'Line charts must connect across blank samples by default'
+);
+assert.equal(
+  (appSource.match(/connectNulls:\s*shouldConnectMissingLines\(\)/g) || []).length >= 2,
+  true,
+  'Mean and replicate line series must honour the connect-blank-gaps option'
+);
+assert.doesNotMatch(
+  appSource,
+  /connectNulls:\s*false/,
+  'Line series must not hard-code a break at missing samples'
 );
 assert.doesNotMatch(
   appSource,
   /curveData\.push\(\[x, Number\(/,
   'Replicate curves must not coerce a blank row to zero'
+);
+
+// The connect-gaps option must be a persisted, user-visible style setting.
+assert.match(htmlSource, /id="connect-missing-checkbox" checked/);
+assert.match(
+  appSource,
+  /tab\.connectMissing = shouldConnectMissingLines\(\)/,
+  'The connect-blank-gaps choice must be saved per chart'
+);
+assert.match(
+  appSource,
+  /connectMissingCheckbox\.checked = tab\.connectMissing !== false/,
+  'Older charts without the setting must default to connecting'
 );
 
 // Pie slices must use the finite-number helper; zero/blank slices stay out.

@@ -67,11 +67,13 @@
           undefined are stored as missing (null), never coerced to numeric zero.
           Missing samples are excluded from means, error bars, box/violin/histogram
           summaries, bubble/heatmap aggregation, pie slices, and reported sample
-          sizes. Line/area charts leave a gap at X positions with no valid sample
-          (they do not connect across it and never draw a point at y = 0); scatter
-          and bar charts simply omit the point/bar. A real numeric zero remains a
-          valid value and is plotted normally. All parsers and project loading use
-          the same normalization rule.
+          sizes. Line/area charts skip missing samples and never draw a point at
+          y = 0. By default they connect the nearest valid points across a missing
+          timepoint (the "Connect Blank Gaps" style checkbox, on by default); when
+          unchecked, the line breaks at the missing sample instead. Scatter and bar
+          charts simply omit the point/bar. A real numeric zero remains a valid
+          value and is plotted normally. All parsers and project loading use the
+          same normalization rule.
 
    3.2. VARIABLE MAPPING (AESTHETIC MAPPINGS / AES)
         After data selection, users must be able to map active dataset columns to:
