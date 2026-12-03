@@ -134,6 +134,7 @@ assert.doesNotMatch(
 
 // The connect-gaps option must be a persisted, user-visible style setting.
 assert.match(htmlSource, /id="connect-missing-checkbox" checked/);
+assert.match(htmlSource, /id="connect-missing-header-checkbox" checked/);
 assert.match(
   appSource,
   /tab\.connectMissing = shouldConnectMissingLines\(\)/,
@@ -141,7 +142,7 @@ assert.match(
 );
 assert.match(
   appSource,
-  /connectMissingCheckbox\.checked = tab\.connectMissing !== false/,
+  /setConnectMissingCheckboxes\(tab\.connectMissing !== false\)/,
   'Older charts without the setting must default to connecting'
 );
 

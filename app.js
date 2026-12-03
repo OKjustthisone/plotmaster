@@ -492,11 +492,22 @@ function buildCategoryKey(row, columns) {
 // Line/area charts skip blank samples but connect the nearest valid points by
 // default, so a missing intermediate timepoint does not cut the curve in half.
 // The line never passes through y = 0 unless a real zero sample exists.
+function getConnectMissingCheckboxes() {
+  if (typeof document === 'undefined') return [];
+  return ['connect-missing-checkbox', 'connect-missing-header-checkbox']
+    .map(id => document.getElementById(id))
+    .filter(Boolean);
+}
+
 function shouldConnectMissingLines() {
-  const checkbox = typeof document !== 'undefined'
-    ? document.getElementById('connect-missing-checkbox')
-    : null;
-  return checkbox ? checkbox.checked : true;
+  const checkboxes = getConnectMissingCheckboxes();
+  return checkboxes.length > 0 ? checkboxes[0].checked : true;
+}
+
+function setConnectMissingCheckboxes(checked) {
+  getConnectMissingCheckboxes().forEach(checkbox => {
+    checkbox.checked = checked;
+  });
 }
 
 function normalizeWorkbookBlanks(sheets) {
@@ -1239,13 +1250,15 @@ function setupEventListeners() {
     saveActiveTabState();
     if (appState.activeData) drawChart();
   });
-  const connectMissingCheckbox = document.getElementById('connect-missing-checkbox');
-  if (connectMissingCheckbox) {
-    connectMissingCheckbox.addEventListener('change', () => {
+  ['connect-missing-checkbox', 'connect-missing-header-checkbox'].forEach(id => {
+    const checkbox = document.getElementById(id);
+    if (!checkbox) return;
+    checkbox.addEventListener('change', () => {
+      setConnectMissingCheckboxes(checkbox.checked);
       saveActiveTabState();
       if (appState.activeData) drawChart();
     });
-  }
+  });
   DOM.styleBarBorder.addEventListener('input', (e) => {
     DOM.styleBarBorderVal.textContent = e.target.value;
     saveActiveTabState();
@@ -6254,7 +6267,12 @@ function updateStyleSettingsVisibility() {
   const yAxisOptions = document.getElementById('y-axis-customization-group');
   const gridlineOptions = document.getElementById('gridlines-options-group');
   const axisRanges = document.getElementById('axis-ranges-group');
+  const headerConnectOption = document.getElementById('connect-missing-header-option');
   const spec = getPlotSpec(type);
+
+  if (headerConnectOption) {
+    headerConnectOption.style.display = (type === 'line' || type === 'area') ? 'flex' : 'none';
+  }
 
   const allGroups = [
     lineWidthGroup, lineTypeGroup, connectMissingGroup, barPaddingGroup, barBorderGroup,
@@ -6755,7 +6773,7 @@ function applyChartTabState(tab) {
   }
   const connectMissingCheckbox = document.getElementById('connect-missing-checkbox');
   if (connectMissingCheckbox) {
-    connectMissingCheckbox.checked = tab.connectMissing !== false;
+    setConnectMissingCheckboxes(tab.connectMissing !== false);
   }
   if (DOM.styleBarBorder) {
     DOM.styleBarBorder.value = tab.styleBarBorder !== undefined ? tab.styleBarBorder : 1;
@@ -9865,8 +9883,7 @@ function applyStyleTemplate(name) {
     document.getElementById('individual-curves-checkbox').checked = config.individualCurves;
   }
   if (config.connectMissing !== undefined) {
-    const el = document.getElementById('connect-missing-checkbox');
-    if (el) el.checked = config.connectMissing;
+    setConnectMissingCheckboxes(config.connectMissing);
   }
   if (config.yScaleType !== undefined) {
     const el = document.getElementById('y-axis-scale-type');
