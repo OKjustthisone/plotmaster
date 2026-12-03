@@ -75,6 +75,13 @@
           charts simply omit the point/bar. A real numeric zero remains a valid
           value and is plotted normally. All parsers and project loading use the
           same normalization rule.
+        - Individual curve series (Individual Curves in line/area charts) are
+          keyed by a stable subject identifier such as Animal ID, Subject ID or
+          Sample ID when one is present in the data. Each curve uses only that
+          subject's samples and stops at its last valid X value; a subject with
+          no data after D15 must not inherit another subject's later values or
+          draw to y = 0. If no identifier column exists, the previous per-X row
+          order alignment is retained as a fallback.
 
    3.2. VARIABLE MAPPING (AESTHETIC MAPPINGS / AES)
         After data selection, users must be able to map active dataset columns to:

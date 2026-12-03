@@ -537,6 +537,97 @@ function buildLineValueMap(rows, xValueGetter, yCol) {
   return valueMap;
 }
 
+// Individual curves must follow one subject over time. Matching rows by their
+// position inside each X group is wrong as soon as a subject drops out: the
+// remaining rows shift and a curve can inherit another subject's value (often
+// a real 0), so a subject that ended on D15 appears to continue to later days.
+const INDIVIDUAL_ID_COLUMN_NAMES = [
+  'Animal ID', 'Animal Id', 'AnimalID', 'Animal',
+  'Subject ID', 'Subject Id', 'SubjectID', 'Subject',
+  'Mouse ID', 'Mouse Id', 'MouseID', 'Mouse',
+  'Sample ID', 'Sample Id', 'SampleID',
+  'Replicate ID', 'Replicate Id', 'ReplicateID', 'Replicate',
+  'ID'
+];
+
+function findIndividualIdColumn(rows) {
+  const headers = Array.isArray(rows) && rows.length > 0
+    ? Object.keys(rows[0])
+    : ((appState.activeData && appState.activeData.headers) || []);
+  const normalize = value => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const byNormalized = new Map();
+  headers.forEach(header => {
+    const key = normalize(header);
+    if (key && !byNormalized.has(key)) byNormalized.set(key, header);
+  });
+  for (const candidate of INDIVIDUAL_ID_COLUMN_NAMES) {
+    const match = byNormalized.get(normalize(candidate));
+    if (match) return match;
+  }
+  return '';
+}
+
+// Build one data array per subject. A missing X sample is null, never 0, and a
+// trailing null ends the curve at the subject's last real measurement. When a
+// stable subject ID is unavailable, fall back to the old per-X row order.
+function buildIndividualCurveData(rows, xValueGetter, yCol, sortedX, idCol) {
+  const xIndex = new Map(sortedX.map((x, index) => [x, index]));
+  const valuesById = new Map();
+
+  if (idCol) {
+    (rows || []).forEach(row => {
+      const xValue = xValueGetter(row);
+      if (!isNonEmptyValue(xValue) || !xIndex.has(xValue)) return;
+      const id = categoryLabel(row[idCol]);
+      if (!id) return;
+      if (!valuesById.has(id)) valuesById.set(id, new Map());
+      const valuesByX = valuesById.get(id);
+      if (!valuesByX.has(xValue)) valuesByX.set(xValue, []);
+      const yValue = toFiniteNumber(row[yCol]);
+      if (yValue !== null) valuesByX.get(xValue).push(yValue);
+    });
+  }
+
+  // No usable subject ID: keep the previous row-order alignment so datasets
+  // without an ID column still get individual curves.
+  if (valuesById.size === 0) {
+    const rowsAtX = new Map();
+    (rows || []).forEach(row => {
+      const xValue = xValueGetter(row);
+      if (!isNonEmptyValue(xValue) || !xIndex.has(xValue)) return;
+      if (!rowsAtX.has(xValue)) rowsAtX.set(xValue, []);
+      rowsAtX.get(xValue).push(row);
+    });
+    let maxReps = 0;
+    rowsAtX.forEach(group => {
+      if (group.length > maxReps) maxReps = group.length;
+    });
+    const curves = [];
+    for (let repIdx = 0; repIdx < maxReps; repIdx++) {
+      const data = sortedX.map(x => {
+        const row = (rowsAtX.get(x) || [])[repIdx];
+        return [x, row ? toFiniteNumber(row[yCol]) : null];
+      });
+      if (data.some(pt => pt[1] !== null)) curves.push(data);
+    }
+    return curves;
+  }
+
+  const curves = [];
+  valuesById.forEach(valuesByX => {
+    const data = sortedX.map(x => {
+      const values = valuesByX.get(x) || [];
+      if (values.length === 0) return [x, null];
+      // A subject should have one sample per X; average duplicates instead of
+      // drawing overlapping points and connecting only one of them.
+      const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+      return [x, parseFloat(mean.toFixed(4))];
+    });
+    if (data.some(pt => pt[1] !== null)) curves.push(data);
+  });
+  return curves;
+}
+
 function columnHasNumericData(columnName, rows = null) {
   if (!columnName) return false;
   const sourceRows = rows || (appState.activeData ? appState.activeData.rows : []);
@@ -4667,48 +4758,35 @@ function drawChart() {
           const showPoints = document.getElementById('show-points-checkbox').checked;
 
           if (individualCurvesChecked) {
-            // Group rows by replicate index. Blank samples stay in place as
-            // null gaps so a missing replicate is never drawn at zero.
-            const xRepMap = new Map();
-            matchRows.forEach(r => {
-              const xVal = hasSubgroups ? getCombinedGroupKeyForX(r) : r[xCol];
-              if (!isNonEmptyValue(xVal)) return;
-              if (!xRepMap.has(xVal)) xRepMap.set(xVal, []);
-              xRepMap.get(xVal).push(r);
-            });
-            
-            let maxReps = 0;
-            xRepMap.forEach(rowsAtX => {
-              if (rowsAtX.length > maxReps) maxReps = rowsAtX.length;
-            });
-            
-            for (let repIdx = 0; repIdx < maxReps; repIdx++) {
-              const curveData = [];
-              sortedX.forEach(x => {
-                const rowsAtX = xRepMap.get(x) || [];
-                const row = rowsAtX[repIdx];
-                curveData.push([x, row ? toFiniteNumber(row[yCol]) : null]);
-              });
-              
-              if (curveData.some(pt => pt[1] !== null)) {
-                const curveSymbolConfig = getSymbolConfig(color, Math.max(3, activePointSize - 2), true, currentShape);
-                const seriesObj = {
-                  name: seriesName, // same name for unified legend toggle
-                  type: 'line',
-                  connectNulls: shouldConnectMissingLines(),
-                  yAxisIndex: axisIndex,
-                  lineStyle: { width: Math.max(1, lineWidth - 1), color: color, opacity: 0.6, type: lineType },
-                  symbol: curveSymbolConfig.symbol,
-                  symbolSize: curveSymbolConfig.symbolSize,
-                  itemStyle: curveSymbolConfig.itemStyle,
-                  data: curveData
-                };
-                if (type === 'area') {
-                  seriesObj.areaStyle = { opacity: fillOpacity, color: hexToRgba(color, fillOpacity) };
-                }
-                option.series.push(seriesObj);
+            // Follow each subject (Animal ID etc.) across X. Blank samples stay
+            // null and trailing blanks end the curve at the last real value.
+            const individualIdCol = findIndividualIdColumn(matchRows);
+            const individualCurves = buildIndividualCurveData(
+              matchRows,
+              r => (hasSubgroups ? getCombinedGroupKeyForX(r) : r[xCol]),
+              yCol,
+              sortedX,
+              individualIdCol
+            );
+
+            individualCurves.forEach(curveData => {
+              const curveSymbolConfig = getSymbolConfig(color, Math.max(3, activePointSize - 2), true, currentShape);
+              const seriesObj = {
+                name: seriesName, // same name for unified legend toggle
+                type: 'line',
+                connectNulls: shouldConnectMissingLines(),
+                yAxisIndex: axisIndex,
+                lineStyle: { width: Math.max(1, lineWidth - 1), color: color, opacity: 0.6, type: lineType },
+                symbol: curveSymbolConfig.symbol,
+                symbolSize: curveSymbolConfig.symbolSize,
+                itemStyle: curveSymbolConfig.itemStyle,
+                data: curveData
+              };
+              if (type === 'area') {
+                seriesObj.areaStyle = { opacity: fillOpacity, color: hexToRgba(color, fillOpacity) };
               }
-            }
+              option.series.push(seriesObj);
+            });
           } else {
             const meanSymbolConfig = getSymbolConfig(color, activePointSize, false, currentShape);
             const seriesObj = {

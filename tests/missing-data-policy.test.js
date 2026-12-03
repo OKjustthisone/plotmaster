@@ -132,6 +132,58 @@ assert.doesNotMatch(
   'Replicate curves must not coerce a blank row to zero'
 );
 
+// Individual curves must follow their own subject ID, not the row position in
+// each X group. A subject that ends on D15 must stop there even when another
+// subject has a real (or blank) sample at D18/D22.
+evaluate(`
+  globalThis.individualRows = [
+    { 'Animal ID': 'A', Day: 0, 'Vol (mm3)': 10 },
+    { 'Animal ID': 'B', Day: 0, 'Vol (mm3)': 20 },
+    { 'Animal ID': 'A', Day: 15, 'Vol (mm3)': 12 },
+    { 'Animal ID': 'B', Day: 15, 'Vol (mm3)': 30 },
+    { 'Animal ID': 'B', Day: 17, 'Vol (mm3)': '' },
+    { 'Animal ID': 'B', Day: 18, 'Vol (mm3)': 0 },
+    { 'Animal ID': 'B', Day: 22, 'Vol (mm3)': 0 }
+  ];
+  globalThis.individualIdCol = findIndividualIdColumn(individualRows);
+  globalThis.individualCurves = buildIndividualCurveData(
+    individualRows,
+    row => row.Day,
+    'Vol (mm3)',
+    [0, 15, 17, 18, 22],
+    individualIdCol
+  );
+`);
+assert.equal(evaluate('individualIdCol'), 'Animal ID');
+const individualCurves = JSON.parse(evaluate('JSON.stringify(individualCurves)'));
+assert.equal(individualCurves.length, 2);
+const curveA = individualCurves.find(curve => curve[1] !== null && curve[1][1] === 12);
+const curveB = individualCurves.find(curve => curve[1] !== null && curve[1][1] === 30);
+assert.deepEqual(curveA, [
+  [0, 10],
+  [15, 12],
+  [17, null],
+  [18, null],
+  [22, null]
+]);
+assert.deepEqual(curveB, [
+  [0, 20],
+  [15, 30],
+  [17, null],
+  [18, 0],
+  [22, 0]
+]);
+assert.equal(
+  curveA.some(point => point[0] > 15 && point[1] !== null),
+  false,
+  'A subject with no data after D15 must not continue on later days'
+);
+assert.match(
+  appSource,
+  /const individualCurves = buildIndividualCurveData\(/,
+  'The chart must build individual curves with the subject-aware helper'
+);
+
 // The connect-gaps option must be a persisted, user-visible style setting.
 assert.match(htmlSource, /id="connect-missing-checkbox" checked/);
 assert.match(htmlSource, /id="connect-missing-header-checkbox" checked/);
