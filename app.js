@@ -489,25 +489,11 @@ function buildCategoryKey(row, columns) {
   return (columns || []).map(col => categoryLabel(row ? row[col] : undefined)).join(' - ');
 }
 
-// Line/area charts skip blank samples but connect the nearest valid points by
-// default, so a missing intermediate timepoint does not cut the curve in half.
+// Line/area charts skip blank samples and always connect the nearest valid
+// points, so a missing intermediate timepoint does not cut the curve in half.
 // The line never passes through y = 0 unless a real zero sample exists.
-function getConnectMissingCheckboxes() {
-  if (typeof document === 'undefined') return [];
-  return ['connect-missing-checkbox', 'connect-missing-header-checkbox']
-    .map(id => document.getElementById(id))
-    .filter(Boolean);
-}
-
 function shouldConnectMissingLines() {
-  const checkboxes = getConnectMissingCheckboxes();
-  return checkboxes.length > 0 ? checkboxes[0].checked : true;
-}
-
-function setConnectMissingCheckboxes(checked) {
-  getConnectMissingCheckboxes().forEach(checkbox => {
-    checkbox.checked = checked;
-  });
+  return true;
 }
 
 function normalizeWorkbookBlanks(sheets) {
@@ -1340,15 +1326,6 @@ function setupEventListeners() {
   DOM.styleLinetype.addEventListener('change', () => {
     saveActiveTabState();
     if (appState.activeData) drawChart();
-  });
-  ['connect-missing-checkbox', 'connect-missing-header-checkbox'].forEach(id => {
-    const checkbox = document.getElementById(id);
-    if (!checkbox) return;
-    checkbox.addEventListener('change', () => {
-      setConnectMissingCheckboxes(checkbox.checked);
-      saveActiveTabState();
-      if (appState.activeData) drawChart();
-    });
   });
   DOM.styleBarBorder.addEventListener('input', (e) => {
     DOM.styleBarBorderVal.textContent = e.target.value;
@@ -6317,7 +6294,6 @@ function updateStyleSettingsVisibility() {
   
   const lineWidthGroup = document.getElementById('line-width-group');
   const lineTypeGroup = document.getElementById('style-linetype-group');
-  const connectMissingGroup = document.getElementById('connect-missing-group');
   const barPaddingGroup = document.getElementById('bar-padding-group');
   const barBorderGroup = document.getElementById('style-barborder-group');
   const boxWidthGroup = document.getElementById('box-width-group');
@@ -6345,15 +6321,10 @@ function updateStyleSettingsVisibility() {
   const yAxisOptions = document.getElementById('y-axis-customization-group');
   const gridlineOptions = document.getElementById('gridlines-options-group');
   const axisRanges = document.getElementById('axis-ranges-group');
-  const headerConnectOption = document.getElementById('connect-missing-header-option');
   const spec = getPlotSpec(type);
 
-  if (headerConnectOption) {
-    headerConnectOption.style.display = (type === 'line' || type === 'area') ? 'flex' : 'none';
-  }
-
   const allGroups = [
-    lineWidthGroup, lineTypeGroup, connectMissingGroup, barPaddingGroup, barBorderGroup,
+    lineWidthGroup, lineTypeGroup, barPaddingGroup, barBorderGroup,
     boxWidthGroup, boxNotchGroup, violinWidthGroup, violinTrimGroup,
     violinBwGroup, violinScaleGroup, opacityGroup
   ];
@@ -6367,7 +6338,6 @@ function updateStyleSettingsVisibility() {
   if (type === 'line') {
     if (lineWidthGroup) lineWidthGroup.style.display = 'block';
     if (lineTypeGroup) lineTypeGroup.style.display = 'flex';
-    if (connectMissingGroup) connectMissingGroup.style.display = 'block';
     if (opacityGroup) opacityGroup.style.display = 'block';
   } else if (type === 'scatter') {
     if (opacityGroup) opacityGroup.style.display = 'block';
@@ -6393,7 +6363,6 @@ function updateStyleSettingsVisibility() {
   } else if (type === 'area') {
     if (lineWidthGroup) lineWidthGroup.style.display = 'block';
     if (lineTypeGroup) lineTypeGroup.style.display = 'flex';
-    if (connectMissingGroup) connectMissingGroup.style.display = 'block';
     if (opacityGroup) opacityGroup.style.display = 'block';
   } else if (type === 'bubble') {
     if (opacityGroup) opacityGroup.style.display = 'block';
@@ -6479,7 +6448,6 @@ function createChartTab(name = null, config = null) {
     plotHeight: parseInt(DOM.plotHeight.value) || 12,
     styleOpacity: DOM.styleOpacity ? parseFloat(DOM.styleOpacity.value) : 0.8,
     styleLinetype: DOM.styleLinetype ? DOM.styleLinetype.value : 'solid',
-    connectMissing: shouldConnectMissingLines(),
     styleBarBorder: DOM.styleBarBorder ? parseFloat(DOM.styleBarBorder.value) : 1,
     styleBoxNotch: DOM.styleBoxNotch ? DOM.styleBoxNotch.value : 'standard',
     styleViolinWidth: DOM.styleViolinWidth ? parseInt(DOM.styleViolinWidth.value) : 40,
@@ -6608,7 +6576,6 @@ function saveActiveTabState() {
   tab.plotHeight = parseInt(DOM.plotHeight.value);
   tab.styleOpacity = DOM.styleOpacity ? parseFloat(DOM.styleOpacity.value) : 0.8;
   tab.styleLinetype = DOM.styleLinetype ? DOM.styleLinetype.value : 'solid';
-  tab.connectMissing = shouldConnectMissingLines();
   tab.styleBarBorder = DOM.styleBarBorder ? parseFloat(DOM.styleBarBorder.value) : 1;
   tab.styleBoxNotch = DOM.styleBoxNotch ? DOM.styleBoxNotch.value : 'standard';
   tab.styleViolinWidth = DOM.styleViolinWidth ? parseInt(DOM.styleViolinWidth.value) : 40;
@@ -6848,10 +6815,6 @@ function applyChartTabState(tab) {
   }
   if (DOM.styleLinetype) {
     DOM.styleLinetype.value = tab.styleLinetype || 'solid';
-  }
-  const connectMissingCheckbox = document.getElementById('connect-missing-checkbox');
-  if (connectMissingCheckbox) {
-    setConnectMissingCheckboxes(tab.connectMissing !== false);
   }
   if (DOM.styleBarBorder) {
     DOM.styleBarBorder.value = tab.styleBarBorder !== undefined ? tab.styleBarBorder : 1;
@@ -9855,7 +9818,6 @@ function saveStyleTemplate(name) {
     legendPosition: document.getElementById('legend-position-select').value || 'bottom',
     legendDistance: document.getElementById('legend-distance-slider') ? parseFloat(document.getElementById('legend-distance-slider').value) : 0.8,
     individualCurves: document.getElementById('individual-curves-checkbox').checked,
-    connectMissing: shouldConnectMissingLines(),
     yScaleType: document.getElementById('y-axis-scale-type')?.value || 'linear',
     yNumFormat: document.getElementById('y-axis-num-format')?.value || 'std',
     ySplitMode: document.getElementById('y-axis-split-mode')?.value || '1',
@@ -9959,9 +9921,6 @@ function applyStyleTemplate(name) {
   }
   if (config.individualCurves !== undefined) {
     document.getElementById('individual-curves-checkbox').checked = config.individualCurves;
-  }
-  if (config.connectMissing !== undefined) {
-    setConnectMissingCheckboxes(config.connectMissing);
   }
   if (config.yScaleType !== undefined) {
     const el = document.getElementById('y-axis-scale-type');
