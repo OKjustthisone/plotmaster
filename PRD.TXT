@@ -68,10 +68,8 @@
           Missing samples are excluded from means, error bars, box/violin/histogram
           summaries, bubble/heatmap aggregation, pie slices, and reported sample
           sizes. Line/area charts skip missing samples and never draw a point at
-          y = 0. By default they connect the nearest valid points across a missing
-          timepoint (the "Connect Blank Gaps" checkbox in the chart header and in
-          Style Settings, on by default); when unchecked, the line breaks at the
-          missing sample instead. Scatter and bar
+          y = 0. By default they always connect the nearest valid points across
+          a missing timepoint (no UI toggle is exposed in the panels). Scatter and bar
           charts simply omit the point/bar. A real numeric zero remains a valid
           value and is plotted normally. All parsers and project loading use the
           same normalization rule.

@@ -184,19 +184,11 @@ assert.match(
   'The chart must build individual curves with the subject-aware helper'
 );
 
-// The connect-gaps option must be a persisted, user-visible style setting.
-assert.match(htmlSource, /id="connect-missing-checkbox" checked/);
-assert.match(htmlSource, /id="connect-missing-header-checkbox" checked/);
-assert.match(
-  appSource,
-  /tab\.connectMissing = shouldConnectMissingLines\(\)/,
-  'The connect-blank-gaps choice must be saved per chart'
-);
-assert.match(
-  appSource,
-  /setConnectMissingCheckboxes\(tab\.connectMissing !== false\)/,
-  'Older charts without the setting must default to connecting'
-);
+// Connecting blank gaps is the built-in default; no sidebar or header toggle should be shown.
+assert.doesNotMatch(htmlSource, /id="connect-missing-group"/);
+assert.doesNotMatch(htmlSource, /id="connect-missing-checkbox"/);
+assert.doesNotMatch(htmlSource, /id="connect-missing-header-option"/);
+assert.doesNotMatch(htmlSource, /id="connect-missing-header-checkbox"/);
 
 // Pie slices must use the finite-number helper; zero/blank slices stay out.
 assert.match(appSource, /value: toFiniteNumber\(r\[activeY\]\)/);
