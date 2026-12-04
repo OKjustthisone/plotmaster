@@ -987,7 +987,7 @@
             <i data-lucide="download"></i>
             <span>Export & Save Data</span>
           </div>
-          <div class="btn-group">
+          <div class="btn-group" style="flex-wrap: wrap;">
             <button class="btn btn-secondary" id="export-png" disabled>PNG</button>
             <button class="btn btn-secondary" id="export-jpg" disabled>JPG</button>
             <button class="btn btn-secondary" id="export-svg" disabled>SVG</button>
@@ -996,8 +996,11 @@
             </button>
             <button class="btn btn-primary" id="export-pzfx" disabled>Export .PZFX</button>
             <button class="btn btn-primary" id="export-prism" disabled>Export .PRISM</button>
-            <button class="btn btn-secondary" id="save-project" disabled style="background-color: var(--primary-color); border-color: var(--primary-color); color: white;">
+            <button class="btn btn-secondary" id="save-project" disabled title="Save project (Ctrl+S). Overwrites the opened .pm; asks for a location the first time." style="background-color: var(--primary-color); border-color: var(--primary-color); color: white;">
               <i data-lucide="save" style="width: 14px; height: 14px; display: inline-block; vertical-align: middle;"></i> Save Project (.pm)
+            </button>
+            <button class="btn btn-secondary" id="save-project-as" disabled title="Save project as a new .pm file (Ctrl+Shift+S)">
+              <i data-lucide="save" style="width: 14px; height: 14px; display: inline-block; vertical-align: middle;"></i> Save As (.pm)
             </button>
           </div>
         </div>

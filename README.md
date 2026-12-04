@@ -30,6 +30,7 @@ Chromium 只会在 HTTP(S) 源上记住 File System Access 的“每次访问时
 - **Enable Manual Style 与黑色色块。** 勾选后，调色板自动隐藏最前面的黑色（#000000），避免自动配色使用黑色；取消勾选后恢复。
 - **空白样本按缺失值处理，不当作 0。** Excel/CSV 中的空白单元格或只含空格的单元格会保存为缺失值：不参与均值、误差线、箱线图、小提琴图、直方图、气泡大小、热图聚合或饼图求和，也不计入样本量 N。折线/面积图默认跳过空白点、把前后有效点直接连起来（不会在 y=0 处画点）；如果希望缺失点处断开曲线，可取消勾选图表右上角（以及 Style Settings 中）的 “Connect Blank Gaps（空白点连线）”。散点图和柱状图直接不画该点/柱。真正的数值 0 仍然正常绘制。
 - **个体曲线按动物 ID 跟踪。** 勾选 “Individual Curves” 后，每条曲线会按 `Animal ID` / `Subject ID` / `Sample ID` 等标识跟踪同一只动物，而不是按每个 X 分组里的行号硬对齐。某只动物最后一条有效数据在 D15 时，曲线就停在 D15，不会借用其他动物在 D18/D22 的 0 或数值继续画。
+- **项目保存（.pm）。** “Save Project (.pm)” 会覆盖当前打开的项目文件；第一次保存时会询问保存位置，之后 `Ctrl+S` 直接写回同一个文件。“Save As (.pm)” 总是询问新位置并切换到新文件（`Ctrl+Shift+S`）。通过文件选择器或拖拽打开的 `.pm` 会保留文件句柄，因此可以直接修改后覆盖保存；若浏览器不支持 File System Access 写文件，则退化为下载一份新的 `.pm`。
 
 ## 常见问题
 
@@ -42,7 +43,7 @@ Chromium 只会在 HTTP(S) 源上记住 File System Access 的“每次访问时
 
 ```powershell
 node server.js
-node --test tests/plot-parameter-contract.test.js tests/data-source-watch.test.js tests/local-server.test.js tests/chart-isolation-mapping-template.test.js tests/missing-data-policy.test.js
+node --test tests/plot-parameter-contract.test.js tests/data-source-watch.test.js tests/local-server.test.js tests/chart-isolation-mapping-template.test.js tests/missing-data-policy.test.js tests/project-save.test.js
 ```
 
 `server.js` 只监听 `127.0.0.1`，只提供应用需要的静态文件，并在最后一个 Plotmaster 窗口关闭 5 分钟后自动退出。

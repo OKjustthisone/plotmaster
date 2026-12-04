@@ -177,6 +177,13 @@
           relationships and stores it in Prism's open XML format.
         - GraphPad Prism ZIP (.prism): Creates a ZIP package containing the dataset
           exported as `data/tables/table1.csv` and a manifest `document.json`.
+        - Project file (.pm): Save writes the current project back to the opened
+          .pm through its File System Access handle; the first save (or a project
+          opened without a handle) asks for a location, and subsequent saves
+          overwrite that file. Save As always asks for a new location and makes it
+          the current project file. Both are available from the Export panel and
+          via Ctrl+S / Ctrl+Shift+S. Browsers without writable file handles fall
+          back to downloading a new .pm.
 
 4. SYSTEM ARCHITECTURE & DATA FLOW
    - Client-side application: All spreadsheet parsing, chart rendering, and export

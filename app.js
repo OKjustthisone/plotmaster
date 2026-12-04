@@ -203,7 +203,10 @@ let appState = {
   watchActiveFileName: '',
   watchSignature: '',
   watchLastError: '',
-  watchPollTimer: null
+  watchPollTimer: null,
+  projectFileHandle: null, // File System Access handle of the opened .pm
+  projectFileName: '',     // file name used for Save / Save As
+  isSavingProject: false
 };
 
 // ---------------------------------------------------------------------------
@@ -371,6 +374,7 @@ function init() {
   DOM.exportPrism = document.getElementById('export-prism');
   DOM.copyClipboard = document.getElementById('copy-clipboard');
   DOM.saveProject = document.getElementById('save-project');
+  DOM.saveProjectAs = document.getElementById('save-project-as');
 
   lucide.createIcons();
   renderPalettePicker();
@@ -379,6 +383,7 @@ function init() {
   loadStyleTemplatesDropdown();
   loadMappingTemplatesDropdown();
   updateStyleSettingsVisibility();
+  updateProjectSaveUI();
   setupLocalServerHeartbeat();
   if (isFileOrigin() && !appState.watchNotice) {
     appState.watchNotice = getFileOriginNotice();
@@ -1641,8 +1646,25 @@ function setupEventListeners() {
   DOM.exportPrism.addEventListener('click', exportPRISMFile);
   DOM.copyClipboard.addEventListener('click', copyChartToClipboard);
   if (DOM.saveProject) {
-    DOM.saveProject.addEventListener('click', saveProjectFile);
+    DOM.saveProject.addEventListener('click', () => {
+      void saveProjectFile();
+    });
   }
+  if (DOM.saveProjectAs) {
+    DOM.saveProjectAs.addEventListener('click', () => {
+      void saveProjectFileAs();
+    });
+  }
+  window.addEventListener('keydown', (event) => {
+    if (event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
+    if (!appState.activeSheetName && !appState.savedCharts.length) return;
+    event.preventDefault();
+    if (event.shiftKey) {
+      void saveProjectFileAs();
+    } else {
+      void saveProjectFile();
+    }
+  });
 
   // Group splitting and overlay toggles
   document.getElementById('group-tabs-checkbox').addEventListener('change', () => {
@@ -1893,6 +1915,11 @@ function setupEventListeners() {
 // 6. File Handler Routing
 function handleFile(file) {
   const extension = file.name.split('.').pop().toLowerCase();
+  // When a .pm is opened through showOpenFilePicker or drag & drop, keep its
+  // handle so Save can overwrite that exact project file.
+  const sourceFileHandle = appState.fileHandle && appState.fileHandle.name === file.name
+    ? appState.fileHandle
+    : null;
 
   // Capture the chart that started this load. Parsing is asynchronous, so the
   // user may switch tabs before it finishes; the data must still land in the
@@ -1946,7 +1973,7 @@ function handleFile(file) {
       try {
         const project = JSON.parse(e.target.result);
         if (project && project.fileType === 'plotmaster_project') {
-          loadProject(project);
+          loadProject(project, { fileName: file.name, fileHandle: sourceFileHandle });
         } else {
           alert('Invalid project file format.');
         }
@@ -1988,7 +2015,7 @@ function unlockDataWorkspaceUI() {
   }
 
   // Enable download buttons
-  [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.exportPzfx, DOM.exportPrism, DOM.copyClipboard, DOM.saveProject].forEach(btn => {
+  [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.exportPzfx, DOM.exportPrism, DOM.copyClipboard, DOM.saveProject, DOM.saveProjectAs].forEach(btn => {
     if (btn) btn.removeAttribute('disabled');
   });
 }
@@ -10488,30 +10515,164 @@ function mergeImportedProjectCharts(existingCharts, importedCharts) {
   };
 }
 
-function saveProjectFile() {
-  if (!appState.activeSheetName && !appState.savedCharts.length) return;
+function getDefaultProjectFileName() {
+  const currentName = String(appState.projectFileName || '').trim();
+  if (currentName) {
+    return /\.(pm|json)$/i.test(currentName) ? currentName : `${currentName}.pm`;
+  }
+  const sourceName = String(
+    appState.activeFileName ||
+    (appState.savedCharts[0] && appState.savedCharts[0].name) ||
+    'plotmaster'
+  );
+  const baseName = sourceName.replace(/\\/g, '/').split('/').pop() || 'plotmaster';
+  const dotIndex = baseName.lastIndexOf('.');
+  const nameBase = dotIndex > 0 ? baseName.substring(0, dotIndex) : baseName;
+  return `${nameBase || 'plotmaster'}.pm`;
+}
 
-  // Save active tab state first so the JSON contains the latest inputs
+function sanitizeProjectFileName(name) {
+  const cleaned = String(name || 'plotmaster.pm')
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+    .trim();
+  return cleaned || 'plotmaster.pm';
+}
+
+function updateProjectSaveUI() {
+  if (typeof document === 'undefined') return;
+  const getElement = id => (typeof document.getElementById === 'function' ? document.getElementById(id) : null);
+  const saveBtn = DOM.saveProject || getElement('save-project');
+  const saveAsBtn = DOM.saveProjectAs || getElement('save-project-as');
+  const projectName = appState.projectFileName || '';
+  if (saveBtn) {
+    saveBtn.title = appState.projectFileHandle && projectName
+      ? `Save project to ${projectName} (Ctrl+S)`
+      : 'Save project (Ctrl+S). Choose a location on the first save.';
+  }
+  if (saveAsBtn) {
+    saveAsBtn.title = 'Save project as a new .pm file (Ctrl+Shift+S)';
+  }
+}
+
+function hasProjectSavePicker() {
+  return typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
+}
+
+async function ensureProjectWritePermission(handle) {
+  if (!handle) return false;
+  if (typeof handle.queryPermission !== 'function') return true;
+  const options = { mode: 'readwrite' };
+  try {
+    if ((await handle.queryPermission(options)) === 'granted') return true;
+    if (typeof handle.requestPermission !== 'function') return false;
+    return (await handle.requestPermission(options)) === 'granted';
+  } catch (err) {
+    console.warn('Project write permission check failed:', err);
+    return false;
+  }
+}
+
+async function writeProjectToHandle(handle) {
+  if (!handle || typeof handle.createWritable !== 'function') {
+    throw new Error('The selected project file cannot be written by this browser.');
+  }
   saveActiveTabState();
+  const jsonStr = JSON.stringify(buildProjectPayload(), null, 2);
+  const writable = await handle.createWritable();
+  try {
+    await writable.write(jsonStr);
+  } finally {
+    await writable.close();
+  }
+  appState.projectFileHandle = handle;
+  appState.projectFileName = handle.name || appState.projectFileName || sanitizeProjectFileName(getDefaultProjectFileName());
+  updateProjectSaveUI();
+}
 
+function downloadProjectFile() {
+  if (!appState.activeSheetName && !appState.savedCharts.length) return;
+  saveActiveTabState();
   const project = buildProjectPayload();
   const jsonStr = JSON.stringify(project, null, 2);
   const blob = new Blob([jsonStr], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
-  
+  const fileName = sanitizeProjectFileName(getDefaultProjectFileName());
   const a = document.createElement('a');
-  const sourceName = appState.activeFileName || appState.savedCharts[0]?.name || 'plotmaster';
-  const dotIndex = sourceName.lastIndexOf('.');
-  const nameBase = dotIndex > 0 ? sourceName.substring(0, dotIndex) : sourceName;
-  a.download = nameBase + '.pm';
+  a.download = fileName;
   a.href = url;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+  appState.projectFileName = fileName;
+  appState.projectFileHandle = null;
+  updateProjectSaveUI();
 }
 
-function loadProject(project) {
+async function saveProjectFile() {
+  if (!appState.activeSheetName && !appState.savedCharts.length) return;
+  if (appState.isSavingProject) return;
+
+  // No project handle yet (new project or loaded through <input type=file>):
+  // the save picker becomes the first Save. Its handle is remembered, so later
+  // Ctrl+S writes directly to the same file.
+  if (!appState.projectFileHandle) {
+    await saveProjectFileAs();
+    return;
+  }
+
+  appState.isSavingProject = true;
+  try {
+    const allowed = await ensureProjectWritePermission(appState.projectFileHandle);
+    if (!allowed) {
+      alert('Write permission for the current project file was not granted. Use "Save As (.pm)" to save to another file.');
+      return;
+    }
+    await writeProjectToHandle(appState.projectFileHandle);
+  } catch (err) {
+    console.warn('Failed to save project:', err);
+    alert('Failed to save the project file: ' + (err && err.message ? err.message : err));
+  } finally {
+    appState.isSavingProject = false;
+  }
+}
+
+async function saveProjectFileAs() {
+  if (!appState.activeSheetName && !appState.savedCharts.length) return;
+  if (appState.isSavingProject) return;
+
+  if (!hasProjectSavePicker()) {
+    downloadProjectFile();
+    return;
+  }
+
+  appState.isSavingProject = true;
+  try {
+    const handle = await window.showSaveFilePicker({
+      id: 'plotmaster-project',
+      suggestedName: sanitizeProjectFileName(getDefaultProjectFileName()),
+      types: [{
+        description: 'Plotmaster Project',
+        accept: { 'application/json': ['.pm'] }
+      }]
+    });
+    if (!handle) return;
+    await writeProjectToHandle(handle);
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (err && (err.name === 'SecurityError' || err.name === 'NotAllowedError' || err.name === 'NotSupportedError')) {
+      console.warn('Save picker is unavailable, falling back to download:', err);
+      downloadProjectFile();
+      return;
+    }
+    console.warn('Failed to save project as:', err);
+    alert('Failed to save the project: ' + (err && err.message ? err.message : err));
+  } finally {
+    appState.isSavingProject = false;
+  }
+}
+
+function loadProject(project, meta = {}) {
   const existingCharts = appState.savedCharts.slice();
   const previousActiveChartId = appState.activeChartId;
   if (existingCharts.length > 0) saveActiveTabState();
@@ -10522,6 +10683,9 @@ function loadProject(project) {
   appState.isRefreshing = false;
   appState.activeFile = null;
   appState.fileHandle = null;
+  appState.projectFileName = String((meta && meta.fileName) || '').trim();
+  appState.projectFileHandle = (meta && meta.fileHandle) || null;
+  appState.isSavingProject = false;
   appState.currentChartType = project.currentChartType || 'line';
   appState.selectedPalette = project.selectedPalette || 'ggplot2';
   appState.savedCharts = merged.charts;
@@ -10563,6 +10727,7 @@ function loadProject(project) {
 
   // Draw chart
   drawChart();
+  updateProjectSaveUI();
 }
 
 // ==============================================================================

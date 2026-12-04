@@ -149,7 +149,7 @@ assert.equal(evaluate('projectMerge.charts[0].name'), 'Existing Chart');
 assert.equal(evaluate('projectMerge.charts[1].id'), 'same_imported_2');
 assert.equal(evaluate('projectMerge.charts[2].id'), 'incoming');
 assert.equal(evaluate(`projectMerge.importedIdMap.get('same')`), 'same_imported_2');
-const loadProjectStart = appSource.indexOf('function loadProject(project)');
+const loadProjectStart = appSource.indexOf('function loadProject(project, meta = {})');
 const loadProjectBody = appSource.slice(loadProjectStart, appSource.indexOf('// 11. Run application', loadProjectStart));
 assert.match(loadProjectBody, /mergeImportedProjectCharts\(existingCharts, importedCharts\)/);
 assert.match(loadProjectBody, /appState\.savedCharts = merged\.charts;/);
