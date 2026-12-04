@@ -370,6 +370,7 @@ function init() {
   DOM.exportPng = document.getElementById('export-png');
   DOM.exportJpg = document.getElementById('export-jpg');
   DOM.exportSvg = document.getElementById('export-svg');
+  DOM.exportPptx = document.getElementById('export-pptx');
   DOM.exportPzfx = document.getElementById('export-pzfx');
   DOM.exportPrism = document.getElementById('export-prism');
   DOM.copyClipboard = document.getElementById('copy-clipboard');
@@ -711,7 +712,7 @@ function showChartMappingError(errors) {
   }
   const annotationLayer = document.getElementById('annotation-layer');
   if (annotationLayer) annotationLayer.style.display = 'none';
-  [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.copyClipboard].forEach(button => {
+  [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.exportPptx, DOM.copyClipboard].forEach(button => {
     if (button) button.setAttribute('disabled', 'disabled');
   });
 }
@@ -721,7 +722,7 @@ function prepareChartForRender() {
   if (DOM.placeholderView) DOM.placeholderView.style.display = 'none';
   const annotationLayer = document.getElementById('annotation-layer');
   if (annotationLayer) annotationLayer.style.display = 'block';
-  [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.copyClipboard].forEach(button => {
+  [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.exportPptx, DOM.copyClipboard].forEach(button => {
     if (button) button.removeAttribute('disabled');
   });
 }
@@ -1619,6 +1620,7 @@ function setupEventListeners() {
   DOM.exportPng.addEventListener('click', () => exportImage('png'));
   DOM.exportJpg.addEventListener('click', () => exportImage('jpeg'));
   DOM.exportSvg.addEventListener('click', exportSVGFile);
+  DOM.exportPptx.addEventListener('click', exportPPTXFile);
   DOM.exportPzfx.addEventListener('click', exportPZFXFile);
   DOM.exportPrism.addEventListener('click', exportPRISMFile);
   DOM.copyClipboard.addEventListener('click', copyChartToClipboard);
@@ -1992,7 +1994,7 @@ function unlockDataWorkspaceUI() {
   }
 
   // Enable download buttons
-  [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.exportPzfx, DOM.exportPrism, DOM.copyClipboard, DOM.saveProject, DOM.saveProjectAs].forEach(btn => {
+  [DOM.exportPng, DOM.exportJpg, DOM.exportSvg, DOM.exportPptx, DOM.exportPzfx, DOM.exportPrism, DOM.copyClipboard, DOM.saveProject, DOM.saveProjectAs].forEach(btn => {
     if (btn) btn.removeAttribute('disabled');
   });
 }
@@ -8910,6 +8912,201 @@ function exportImage(type) {
     link.href = dataUrl;
     link.click();
   });
+}
+
+function createPPTXWorkbook() {
+  const sheets = { ...(appState.sheets || {}) };
+  const sheetNames = Object.keys(sheets);
+  if (!sheetNames.length && appState.activeData) {
+    sheets[appState.activeSheetName || 'Data'] = appState.activeData;
+    sheetNames.push(appState.activeSheetName || 'Data');
+  }
+  if (!sheetNames.length) throw new Error('No raw data is available to embed.');
+
+  const workbook = XLSX.utils.book_new();
+  const activeSheetName = appState.activeSheetName;
+  if (activeSheetName && sheetNames.includes(activeSheetName)) {
+    sheetNames.splice(sheetNames.indexOf(activeSheetName), 1);
+    sheetNames.unshift(activeSheetName);
+  }
+  const usedNames = new Set();
+  sheetNames.forEach((sourceName, index) => {
+    const data = sheets[sourceName];
+    if (!data) return;
+    const headers = Array.isArray(data.headers) ? data.headers : [];
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const values = [
+      headers,
+      ...rows.map(row => headers.map(header => row && row[header] !== undefined ? row[header] : null))
+    ];
+    let name = String(sourceName || `Sheet ${index + 1}`)
+      .replace(/[\\/?*:[\]]/g, '_')
+      .slice(0, 31) || `Sheet ${index + 1}`;
+    const baseName = name;
+    let suffix = 2;
+    while (usedNames.has(name.toLowerCase())) {
+      const suffixText = ` (${suffix++})`;
+      name = `${baseName.slice(0, 31 - suffixText.length)}${suffixText}`;
+    }
+    usedNames.add(name.toLowerCase());
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(values), name);
+  });
+  if (!workbook.SheetNames.length) throw new Error('No raw data is available to embed.');
+  return XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+}
+
+async function addExcelChartToWorkbook(workbookBytes, imageBytes, chartWidth, chartHeight) {
+  const workbookZip = await JSZip.loadAsync(workbookBytes);
+  const activeData = appState.activeData;
+  const headers = Array.isArray(activeData && activeData.headers) ? activeData.headers : [];
+  const rows = Array.isArray(activeData && activeData.rows) ? activeData.rows : [];
+  if (!headers.length || !rows.length) return workbookBytes;
+
+  const worksheetName = XLSX.read(workbookBytes, { type: 'array' }).SheetNames[0];
+  const escapedSheetName = String(worksheetName).replace(/'/g, "''");
+  const quoteXml = value => String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+  const selectedX = DOM.xSelect && headers.includes(DOM.xSelect.value)
+    ? DOM.xSelect.value
+    : headers[0];
+  let selectedY = DOM.ySelect && DOM.ySelect.querySelectorAll
+    ? Array.from(DOM.ySelect.querySelectorAll('.y1-col-select'))
+      .map(select => select.value)
+      .filter(header => headers.includes(header) && header !== selectedX)
+    : [];
+  if (!selectedY.length) {
+    selectedY = headers.filter(header => header !== selectedX &&
+      rows.some(row => row && isFiniteNumericValue(row[header])));
+  }
+  if (!selectedY.length) {
+    selectedY = [headers.find(header => header !== selectedX) || selectedX];
+  }
+
+  const xIndex = headers.indexOf(selectedX);
+  const xColumn = XLSX.utils.encode_col(xIndex);
+  const firstDataRow = 2;
+  const lastDataRow = rows.length + 1;
+  const cellRange = column => `'${escapedSheetName}'!$${column}$${firstDataRow}:$${column}$${lastDataRow}`;
+  const xValues = rows.map(row => row && row[selectedX]);
+  const numericX = xValues.some(value => value !== null && value !== undefined) &&
+    xValues.filter(value => value !== null && value !== undefined).every(isFiniteNumericValue);
+  const xCache = numericX
+    ? `<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${xValues.length}"/>${xValues.map((value, index) => isFiniteNumericValue(value) ? `<c:pt idx="${index}"><c:v>${quoteXml(Number(value))}</c:v></c:pt>` : '').join('')}</c:numCache>`
+    : `<c:strCache><c:ptCount val="${xValues.length}"/>${xValues.map((value, index) => `<c:pt idx="${index}"><c:v>${quoteXml(value)}</c:v></c:pt>`).join('')}</c:strCache>`;
+  const seriesXml = selectedY.map((header, seriesIndex) => {
+    const column = XLSX.utils.encode_col(headers.indexOf(header));
+    const values = rows.map(row => row && row[header]);
+    const numericCache = `<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${values.length}"/>${values.map((value, index) => isFiniteNumericValue(value) ? `<c:pt idx="${index}"><c:v>${quoteXml(Number(value))}</c:v></c:pt>` : '').join('')}</c:numCache>`;
+    return `<c:ser><c:idx val="${seriesIndex}"/><c:order val="${seriesIndex}"/><c:tx><c:strRef><c:f>'${escapedSheetName}'!$${column}$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>${quoteXml(header)}</c:v></c:pt></c:strCache></c:strRef></c:tx><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker><c:cat><c:${numericX ? 'numRef' : 'strRef'}><c:f>${cellRange(xColumn)}</c:f>${xCache}</c:${numericX ? 'numRef' : 'strRef'}></c:cat><c:val><c:numRef><c:f>${cellRange(column)}</c:f>${numericCache}</c:numRef></c:val><c:smooth val="0"/></c:ser>`;
+  }).join('');
+  const maxWidth = 9.5 * 914400;
+  const maxHeight = 6.2 * 914400;
+  const scale = Math.min(maxWidth / chartWidth, maxHeight / chartHeight);
+  const width = Math.round(chartWidth * scale);
+  const height = Math.round(chartHeight * scale);
+  const imageColumn = headers.length + 1;
+  const worksheetPath = 'xl/worksheets/sheet1.xml';
+  let worksheetXml = await workbookZip.file(worksheetPath).async('string');
+  worksheetXml = worksheetXml.replace(/<worksheet\b([^>]*)>/, (tag, attributes) =>
+    attributes.includes('xmlns:r=')
+      ? tag
+      : `<worksheet${attributes} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`
+  );
+  worksheetXml = worksheetXml.replace(
+    '</worksheet>',
+    '<drawing r:id="rId1"/></worksheet>'
+  );
+  workbookZip.file(worksheetPath, worksheetXml);
+  workbookZip.file('xl/worksheets/_rels/sheet1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`);
+
+  workbookZip.file('xl/drawings/drawing1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><xdr:oneCellAnchor><xdr:from><xdr:col>${imageColumn}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="${width}" cy="${height}"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Embedded Data Chart"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>`);
+  workbookZip.file('xl/drawings/_rels/drawing1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>`);
+  workbookZip.file('xl/charts/chart1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="0"/><c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${seriesXml}<c:marker val="0"/><c:smooth val="0"/><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:tickLblPos val="none"/><c:crossAx val="2"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="l"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:tickLblPos val="none"/><c:crossAx val="1"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:plotArea><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart><c:spPr><a:blipFill dpi="0" rotWithShape="1"><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:ln><a:noFill/></a:ln></c:spPr><c:printSettings><c:headerFooter/><c:pageMargins b="0.75" l="0.7" r="0.7" t="0.75" header="0.3" footer="0.3"/><c:pageSetup/></c:printSettings></c:chartSpace>`);
+  workbookZip.file('xl/charts/_rels/chart1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>`);
+  workbookZip.file('xl/media/image1.png', imageBytes);
+
+  let contentTypes = await workbookZip.file('[Content_Types].xml').async('string');
+  const pngDefault = /<Default\b[^>]*Extension="png"/.test(contentTypes)
+    ? ''
+    : '<Default Extension="png" ContentType="image/png"/>';
+  if (pngDefault) {
+    contentTypes = contentTypes.replace(/<Override\b/, `${pngDefault}<Override`);
+  }
+  contentTypes = contentTypes.replace(
+    '</Types>',
+    '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>'
+  );
+  workbookZip.file('[Content_Types].xml', contentTypes);
+  return workbookZip.generateAsync({ type: 'uint8array' });
+}
+
+function getPPTXExportBaseName() {
+  const sourceName = appState.activeFileName || appState.activeFile?.name ||
+    appState.watchActiveFileName || appState.activeSheetName || 'chart';
+  const fileName = String(sourceName).split(/[\\/]/).pop() || 'chart';
+  return fileName.replace(/\.[^.]+$/, '') || fileName;
+}
+
+function buildPPTX(imageBytes, imageWidth, imageHeight, workbookBytes) {
+  const zip = new JSZip();
+  const slideWidth = 12192000;
+  const slideHeight = 6858000;
+  const margin = 381000;
+  const scale = Math.min(
+    (slideWidth - margin * 2) / imageWidth,
+    (slideHeight - margin * 2) / imageHeight
+  );
+  const width = Math.round(imageWidth * scale);
+  const height = Math.round(imageHeight * scale);
+  const x = Math.round((slideWidth - width) / 2);
+  const y = Math.round((slideHeight - height) / 2);
+  const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:grpSp><p:nvGrpSpPr><p:cNvPr id="2" name="Chart with embedded Excel data"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${width}" cy="${height}"/><a:chOff x="0" y="0"/><a:chExt cx="${width}" cy="${height}"/></a:xfrm></p:grpSpPr><p:pic><p:nvPicPr><p:cNvPr id="3" name="Chart preview"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Embedded Excel data" descr="Double-click to open the embedded Excel workbook"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="0"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj showAsIcon="1" name="Worksheet" r:id="rId1" imgW="${width}" imgH="${height}" progId="Excel.Sheet.12"><p:embed/><p:pic><p:nvPicPr><p:cNvPr id="0" name=""/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"><a:alphaModFix amt="0"/></a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:oleObj></a:graphicData></a:graphic></p:graphicFrame></p:grpSp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
+
+  zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>`);
+  zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
+  zip.file('ppt/presentation.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="${slideWidth}" cy="${slideHeight}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
+  zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`);
+  zip.file('ppt/slideMasters/slideMaster1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>`);
+  zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>`);
+  zip.file('ppt/slideLayouts/slideLayout1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank"><p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`);
+  zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`);
+  zip.file('ppt/theme/theme1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Plotmaster"><a:themeElements><a:clrScheme name="Plotmaster"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1F1F1F"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="Plotmaster"><a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Plotmaster"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`);
+  zip.file('ppt/slides/slide1.xml', slideXml);
+  zip.file('ppt/slides/_rels/slide1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="../embeddings/Microsoft_Excel_Worksheet.xlsx"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`);
+  zip.file('ppt/media/image1.png', imageBytes);
+  zip.file('ppt/embeddings/Microsoft_Excel_Worksheet.xlsx', workbookBytes);
+  return zip.generateAsync({
+    type: 'blob',
+    mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+  });
+}
+
+async function exportPPTXFile() {
+  if (!appState.chartInstance || !appState.activeData) return;
+  try {
+    const canvas = await new Promise(resolve => getCombinedCanvas(resolve));
+    const imageBlob = await new Promise((resolve, reject) => {
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not render the chart image.')), 'image/png');
+    });
+    const imageBytes = new Uint8Array(await imageBlob.arrayBuffer());
+    const rawWorkbookBytes = new Uint8Array(createPPTXWorkbook());
+    const workbookBytes = await addExcelChartToWorkbook(rawWorkbookBytes, imageBytes, canvas.width, canvas.height);
+    const pptxBlob = await buildPPTX(imageBytes, canvas.width, canvas.height, workbookBytes);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(pptxBlob);
+    link.download = `${getPPTXExportBaseName()}.pptx`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (error) {
+    console.error('PowerPoint export failed:', error);
+    alert(`Failed to export PowerPoint: ${error.message || error}`);
+  }
 }
 
 // SVG vector export (merges annotations overlay and crops content)
